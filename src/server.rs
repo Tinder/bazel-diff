@@ -30,6 +30,9 @@ use std::time::{Duration, Instant, SystemTime};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 use url::{form_urlencoded, Url};
 
+mod telemetry;
+use telemetry::Telemetry;
+
 /// The name a server started with `--workspacePath` registers its one repository under.
 pub const DEFAULT_REPOSITORY: &str = "default";
 
@@ -1266,6 +1269,21 @@ pub fn serve(config: &ServerConfig) -> Result<()> {
     validate_partial_graph(config)?;
     validate_workspace_clean(config)?;
     let repositories = repositories(config)?;
+    let telemetry = Telemetry::from_env()?;
+    if let Some(telemetry) = &telemetry {
+        tracing::dispatcher::with_default(telemetry.dispatch(), || {
+            run_server(config, &repositories, Some(telemetry))
+        })
+    } else {
+        run_server(config, &repositories, None)
+    }
+}
+
+fn run_server(
+    config: &ServerConfig,
+    repositories: &[Repository],
+    telemetry: Option<&Telemetry>,
+) -> Result<()> {
     fs::create_dir_all(&config.cache_dir)?;
     let remote = RemoteCache::new(config)?;
     let shared = Shared::new(config, remote);
@@ -1289,6 +1307,24 @@ pub fn serve(config: &ServerConfig) -> Result<()> {
     let service = Arc::new(Service::new(states));
     let server = Server::http(("0.0.0.0", port))
         .map_err(|error| anyhow!("failed to bind HTTP server: {error}"))?;
+    let stopping = telemetry
+        .map(|_| {
+            let stopping = Arc::new(AtomicBool::new(false));
+            let signal = Arc::clone(&stopping);
+            ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))
+                .context("failed to install telemetry shutdown handler")?;
+            Ok::<_, anyhow::Error>(stopping)
+        })
+        .transpose()?;
+    if let Some(meter) = telemetry.and_then(Telemetry::meter) {
+        observe_query_state(&meter, &service);
+    }
+    tracing::info!(
+        port,
+        repositories = repositories.len(),
+        ready = service.ready(),
+        "Query service listening"
+    );
     eprintln!(
         "[Info] bazel-diff query service listening on port {port} for {}",
         repositories
@@ -1297,11 +1333,63 @@ pub fn serve(config: &ServerConfig) -> Result<()> {
             .collect::<Vec<_>>()
             .join(", ")
     );
-    for request in server.incoming_requests() {
-        let service = Arc::clone(&service);
-        std::thread::spawn(move || handle_request(request, &service));
+    if let (Some(telemetry), Some(stopping)) = (telemetry, stopping) {
+        let instrumentation = telemetry.requests();
+        while !stopping.load(Ordering::Relaxed) {
+            if let Some(request) = server.recv_timeout(Duration::from_millis(200))? {
+                let service = Arc::clone(&service);
+                let instrumentation = instrumentation.clone();
+                std::thread::spawn(move || {
+                    tracing::dispatcher::with_default(&instrumentation.dispatch, || {
+                        handle_request(request, &service, Some(&instrumentation));
+                    });
+                });
+            }
+        }
+        tracing::info!("Query service shutting down");
+    } else {
+        for request in server.incoming_requests() {
+            let service = Arc::clone(&service);
+            std::thread::spawn(move || handle_request(request, &service, None));
+        }
     }
     Ok(())
+}
+
+fn observe_query_state(meter: &opentelemetry::metrics::Meter, service: &Arc<Service>) {
+    for (name, read) in [
+        (
+            "bazel_diff.queries.active",
+            (|state: &State| state.active_queries.load(Ordering::Relaxed) as u64)
+                as fn(&State) -> u64,
+        ),
+        ("bazel_diff.workspace.busy", |state| {
+            u64::from(state.workspace.is_busy())
+        }),
+        ("bazel_diff.repository.ready", |state| {
+            u64::from(state.ready.load(Ordering::Acquire))
+        }),
+    ] {
+        let service = Arc::clone(service);
+        let attributes = service
+            .repositories
+            .iter()
+            .map(|state| {
+                [opentelemetry::KeyValue::new(
+                    "bazel_diff.repository",
+                    state.name.clone(),
+                )]
+            })
+            .collect::<Vec<_>>();
+        meter
+            .u64_observable_gauge(name)
+            .with_callback(move |observer| {
+                for (state, attributes) in service.repositories.iter().zip(&attributes) {
+                    observer.observe(read(state), attributes);
+                }
+            })
+            .build();
+    }
 }
 
 /// The repositories `config` serves: `config.repositories`, or the one at
@@ -1328,7 +1416,10 @@ pub fn repositories(config: &ServerConfig) -> Result<Vec<Repository>> {
 fn perform_initial_fetches(states: &[Arc<State>]) {
     std::thread::scope(|scope| {
         for state in states {
-            scope.spawn(move || perform_initial_fetch(state));
+            let dispatch = tracing::dispatcher::get_default(Clone::clone);
+            scope.spawn(move || {
+                tracing::dispatcher::with_default(&dispatch, || perform_initial_fetch(state));
+            });
         }
     });
 }
@@ -1341,6 +1432,10 @@ fn perform_initial_fetch(state: &Arc<State>) {
     let name = &state.name;
     if !state.config.no_initial_fetch {
         if let Err(error) = fetch_initial_revisions(state) {
+            tracing::error!(
+                repository = name,
+                "Initial git fetch failed; repository is not ready"
+            );
             eprintln!(
                 "[Error] initial git fetch of repository {name} failed; server is lame-ducked (health will report NOT_READY): {error:#}"
             );
@@ -1349,6 +1444,7 @@ fn perform_initial_fetch(state: &Arc<State>) {
     }
     for revision in &state.config.warmup_revisions {
         if let Err(error) = warm_revision(state, revision) {
+            tracing::warn!(repository = name, "Revision warmup failed");
             eprintln!("[Warn] failed to warm revision {revision} of repository {name}: {error:#}");
         }
     }
@@ -1399,15 +1495,37 @@ fn start_cache_pruner(state: &Arc<State>) -> Result<()> {
     Ok(())
 }
 
-fn handle_request(request: Request, service: &Service) {
-    if let Err(error) = route(request, service) {
+fn handle_request(
+    request: Request,
+    service: &Service,
+    instrumentation: Option<&telemetry::RequestInstrumentation>,
+) {
+    let path = request_path(&request);
+    let telemetry = instrumentation.map(|instrumentation| instrumentation.request(&request, path));
+    let _entered = telemetry.as_ref().map(|telemetry| telemetry.span.enter());
+    let result = route(request, service, path);
+    if let Some(telemetry) = &telemetry {
+        telemetry.finish(result.as_ref().ok().copied());
+    }
+    if let Err(error) = result {
         eprintln!("[Error] failed to handle HTTP request: {error:#}");
     }
 }
 
-fn route(mut request: Request, service: &Service) -> Result<()> {
-    let raw_url = request.url().to_owned();
-    let (path, query) = raw_url.split_once('?').unwrap_or((&raw_url, ""));
+fn request_path(request: &Request) -> Option<&'static str> {
+    match request.url().split('?').next().unwrap_or_default() {
+        "/health" => Some("/health"),
+        "/metrics" => Some("/metrics"),
+        "/metrics/prometheus" => Some("/metrics/prometheus"),
+        "/impacted_targets" => Some("/impacted_targets"),
+        "/impacted_targets_with_distances" => Some("/impacted_targets_with_distances"),
+        "/dependency_edges" => Some("/dependency_edges"),
+        _ => None,
+    }
+}
+
+fn route(mut request: Request, service: &Service, path: Option<&str>) -> Result<u16> {
+    let path = path.unwrap_or_default();
     match path {
         "/health" => {
             let ready = service.ready();
@@ -1443,7 +1561,7 @@ fn route(mut request: Request, service: &Service) -> Result<()> {
                     .unwrap(),
             );
             request.respond(response)?;
-            Ok(())
+            Ok(200)
         }
         "/impacted_targets" | "/impacted_targets_with_distances" | "/dependency_edges" => {
             if request.method() != &Method::Get && request.method() != &Method::Post {
@@ -1453,6 +1571,8 @@ fn route(mut request: Request, service: &Service) -> Result<()> {
                     &json!({"error": "method not allowed, use GET or POST"}),
                 );
             }
+            let raw_url = request.url().to_owned();
+            let query = raw_url.split_once('?').map_or("", |(_, query)| query);
             let inputs = match parse_query_inputs(&mut request, query) {
                 Ok(inputs) => inputs,
                 Err(error) => {
@@ -1502,8 +1622,24 @@ fn route(mut request: Request, service: &Service) -> Result<()> {
             let state_for_compute = Arc::clone(state);
             let worker_token = Arc::clone(&token);
             let (sender, receiver) = mpsc::sync_channel(1);
+            let span = tracing::info_span!(
+                "compute_query",
+                repository = state.name,
+                otel.status_code = tracing::field::Empty
+            );
+            let dispatch = tracing::dispatcher::get_default(Clone::clone);
             std::thread::spawn(move || {
-                let result = compute_query(&state_for_compute, &inputs, kind, &worker_token);
+                let result = tracing::dispatcher::with_default(&dispatch, || {
+                    span.in_scope(|| {
+                        let result =
+                            compute_query(&state_for_compute, &inputs, kind, &worker_token);
+                        if result.is_err() {
+                            span.record("otel.status_code", "ERROR");
+                        }
+                        result
+                    })
+                });
+                drop(span);
                 // Decrement before answering so a client that polls /metrics right after its
                 // response never sees its own finished query still counted.
                 drop(active);
@@ -1550,6 +1686,11 @@ fn cancel_query(
     timeout: Duration,
 ) -> bool {
     let killed = token.cancel();
+    tracing::warn!(
+        timeout_seconds = timeout.as_secs(),
+        killed_processes = killed,
+        "Query timed out; cancellation requested"
+    );
     eprintln!(
         "[Warn] request timed out after {}s; cancelled its query and killed {killed} subprocess(es)",
         timeout.as_secs()
@@ -1661,9 +1802,11 @@ fn compute_query(
     token: &Arc<Cancellation>,
 ) -> Result<Value> {
     let started = Instant::now();
-    let _guard = state.workspace.acquire(token)?;
+    let _guard =
+        tracing::info_span!("wait_for_workspace").in_scope(|| state.workspace.acquire(token))?;
     let resolve_started = Instant::now();
-    let (from_sha, to_sha) = resolve_both(state, &inputs.from, &inputs.to)?;
+    let (from_sha, to_sha) = tracing::info_span!("resolve_revisions")
+        .in_scope(|| resolve_both(state, &inputs.from, &inputs.to))?;
     let resolve_millis = elapsed_millis(resolve_started);
     if matches!(kind, QueryKind::DepEdges) {
         // Same graph generate-hashes writes to --depEdgesFile: the end revision's
@@ -1848,7 +1991,14 @@ fn get_hashes_locked(
     modified: &BTreeSet<PathBuf>,
     base: Option<(&str, &Arc<HashFileData>)>,
 ) -> Result<Retrieval> {
-    retrieve_hashes_locked(state, sha, modified, base, true)
+    let span = tracing::info_span!("retrieve_hashes", cache.hit = tracing::field::Empty);
+    span.in_scope(|| {
+        let result = retrieve_hashes_locked(state, sha, modified, base, true);
+        if let Ok(retrieval) = &result {
+            span.record("cache.hit", retrieval.cache_hit);
+        }
+        result
+    })
 }
 
 /// With `read_cache` disabled, generate afresh but still write every configured cache tier.
@@ -2626,20 +2776,22 @@ fn memory_usage() -> (u64, u64) {
     (used, max)
 }
 
-fn respond_json(request: Request, status: u16, value: &Value) -> Result<()> {
+fn respond_json(request: Request, status: u16, value: &Value) -> Result<u16> {
     let body = serde_json::to_vec(value)?;
     let response = Response::from_data(body)
         .with_status_code(StatusCode(status))
         .with_header(Header::from_bytes("Content-Type", "application/json").unwrap());
     request
         .respond(response)
-        .map_err(|error| anyhow!("failed to write response: {error}"))
+        .context("failed to write response")?;
+    Ok(status)
 }
 
-fn respond_text(request: Request, status: u16, body: &str) -> Result<()> {
+fn respond_text(request: Request, status: u16, body: &str) -> Result<u16> {
     request
         .respond(Response::from_string(body).with_status_code(StatusCode(status)))
-        .map_err(|error| anyhow!("failed to write response: {error}"))
+        .context("failed to write response")?;
+    Ok(status)
 }
 
 #[cfg(test)]
@@ -2870,7 +3022,8 @@ mod tests {
             response
         });
         let incoming = server.recv().unwrap();
-        route(incoming, service).unwrap();
+        let path = request_path(&incoming);
+        route(incoming, service, path).unwrap();
         client.join().unwrap()
     }
 

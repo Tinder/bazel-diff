@@ -530,6 +530,39 @@ curl 'http://localhost:8080/metrics'
 }
 ```
 
+### OpenTelemetry
+
+`serve` and `serve-multi` can export logs, metrics, and traces to an OpenTelemetry Collector over
+OTLP/HTTP with protobuf (typically port 4318). Export is off unless an endpoint is configured.
+Existing stderr diagnostics and the `/metrics` and `/metrics/prometheus` endpoints are unchanged.
+
+```bash
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 \
+OTEL_SERVICE_NAME=bazel-diff \
+  bazel-diff serve --workspacePath /path/to/workspace-clone --cacheDir /var/cache/bazel-diff
+```
+
+A shared endpoint enables all three signals and appends `/v1/traces`, `/v1/metrics`, and `/v1/logs`.
+To enable only selected signals or override their destinations, set
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, or
+`OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` to the full signal URL. If set, the shared or per-signal
+`_PROTOCOL` must be `http/protobuf`. The exporter also supports the standard OTLP `_HEADERS` and
+`_TIMEOUT` variables. Set `OTEL_RESOURCE_ATTRIBUTES` to attach resource attributes,
+`OTEL_METRIC_EXPORT_INTERVAL` to adjust metric export frequency (milliseconds), or
+`OTEL_SDK_DISABLED=true` to turn export off.
+
+- **Logs:** service lifecycle, startup failures, query timeouts, and request outcomes. Successful
+  health and metrics probes do not emit request logs.
+- **Metrics:** HTTP request counts and duration by method, matched route, and status, plus
+  per-repository readiness, active queries, and workspace occupancy.
+- **Traces:** HTTP server spans continue incoming W3C `traceparent`/`tracestate` context. Query spans
+  break out workspace wait, revision resolution, and hash retrieval (including cache hits).
+  Request logs include trace and span IDs when tracing is enabled.
+
+Telemetry does not include raw URLs, query parameters, request bodies, or subprocess output.
+When export is enabled, Ctrl-C (or SIGTERM on Unix) stops accepting requests and flushes completed
+telemetry. In-flight requests are not guaranteed to finish before exit.
+
 ### Serving several repositories
 
 One instance can answer for several git clones. `bazel-diff serve-multi` takes every `serve`

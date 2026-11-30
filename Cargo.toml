@@ -22,6 +22,7 @@ anyhow = "1.0"
 attohttpc = { version = "=0.28.5", default-features = false, features = ["basic-auth", "tls-rustls-webpki-roots"] }
 buffa = "0.9.1"
 clap = { version = "4.5", features = ["derive", "env"] }
+ctrlc = { version = "3.5", features = ["termination"] }
 flate2 = "1.1"
 # gcp_auth is async-only and brings hyper/tokio for its token requests. Its default features
 # would add the OS trust store (rustls-native-certs); the serve binary trusts webpki-roots
@@ -35,6 +36,11 @@ hyper-rustls = { version = "0.27", default-features = false, features = ["ring"]
 # uses: peak RSS was 14-35% higher on the perf-proof workloads, for no CPU gain. Systems that turn
 # huge pages on for every process (THP "always") are unaffected.
 mimalloc = { version = "0.1", optional = true, features = ["no_thp"] }
+opentelemetry = { version = "0.31", default-features = false, features = ["trace", "metrics", "logs"] }
+opentelemetry-appender-tracing = { version = "0.31", features = ["experimental_use_tracing_span_context"] }
+# 0.31 uses reqwest 0.12, whose webpki transport shares the existing rustls/ring backend.
+opentelemetry-otlp = { version = "0.31", default-features = false, features = ["http-proto", "logs", "reqwest-blocking-client", "reqwest-rustls-webpki-roots"] }
+opentelemetry_sdk = { version = "0.31", default-features = false, features = ["trace", "metrics", "logs"] }
 # Already resolved for aws-creds; parses STS answers in web_identity.rs.
 quick-xml = { version = "0.32", features = ["serialize"] }
 rayon = "1.10"
@@ -46,6 +52,9 @@ sha2 = "0.10"
 tempfile = "3.20"
 tiny_http = "0.12"
 tokio = { version = "1", features = ["rt", "time", "net"] }
+tracing = "0.1"
+tracing-opentelemetry = { version = "0.32", default-features = false }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 url = "2.5"
 walkdir = "2.5"
 

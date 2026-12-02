@@ -64,6 +64,28 @@ cat /etc/alpine-release
 # ------------------------------------------------------------------------------------------
 apk add --no-cache python3 git git-daemon ca-certificates openjdk21-jdk gcompat libstdc++ libgcc
 
+# ------------------------------------------------------------------------------------------
+# gcompat does not export glibc's `__res_init`, which the official glibc `cargo` imports. A
+# real repo whose module extensions run host cargo (bazel.git via rules_rs' `crate` extension)
+# then fails extension evaluation with "Error relocating .../bin/cargo: __res_init: symbol not
+# found", every `bazel mod dump_repo_mapping` for its repositories exits non-zero, and serve
+# (correctly) answers 400 "repository mappings needed by targets failed" for every request.
+# Forward the symbol to musl's res_init from a tiny shim and make libgcompat itself depend on
+# it: musl has no ld.so.preload, and LD_PRELOAD would not survive Bazel's repository-rule
+# environment, whereas every glibc binary already loads libgcompat. Best effort -- a failure
+# here only matters to repos that need it, and they report it clearly.
+# ------------------------------------------------------------------------------------------
+install_res_init_shim() {
+    gcompat_lib=$(ls /lib/libgcompat.so.* 2>/dev/null | head -1)
+    [ -n "$gcompat_lib" ] || { echo "no libgcompat found"; return 1; }
+    apk add --no-cache gcc musl-dev patchelf >/dev/null || return 1
+    printf '#include <resolv.h>\nint __res_init(void) { return res_init(); }\n' > /tmp/res-init-shim.c
+    gcc -shared -fPIC -O2 -o /lib/libgcompat-res-init-shim.so /tmp/res-init-shim.c || return 1
+    patchelf --add-needed libgcompat-res-init-shim.so "$gcompat_lib" || return 1
+    echo "== gcompat: __res_init shim installed ($gcompat_lib)"
+}
+install_res_init_shim || echo "WARN: could not install the gcompat __res_init shim; glibc cargo will not run" >&2
+
 JAVA_HOME=/usr/lib/jvm/default-jvm
 if [ ! -x "$JAVA_HOME/bin/java" ]; then
     JAVA_HOME=$(ls -d /usr/lib/jvm/java-21-openjdk* 2>/dev/null | head -1)

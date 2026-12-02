@@ -68,8 +68,21 @@ jobs:
           go-version: ^1.17
         id: go
       - name: Setup Bazelisk
-        run: go install github.com/bazelbuild/bazelisk@latest
+        # Retries guard against transient proxy.golang.org/sum.golang.org module-fetch errors.
+        run: |
+          for i in 1 2 3; do
+            go install github.com/bazelbuild/bazelisk@latest && break
+            echo "bazelisk install failed (attempt $i); retrying in 10s..."
+            sleep 10
+          done
       - uses: actions/checkout@v4
+      # Repository cache shared with ci.yaml's release-artifacts job (same key, same
+      # --config=release-linux build), so the musl/LLVM/Rust toolchain archives come from the
+      # GitHub cache instead of musl.libc.org and friends: a timeout there failed this cron
+      # before the harness ever ran. Host-side only -- the Alpine container has its own rc.
+      - uses: ./.github/actions/cache-bazel
+        with:
+          bazel-version: bazelversion
       # The same statically linked musl asset the release publishes for Linux amd64, so the
       # container needs no JDK or libc for bazel-diff itself.
       - name: Build bazel-diff (static musl binary, cross-built on the glibc host)

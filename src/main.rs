@@ -154,6 +154,17 @@ struct HashingArgs {
     #[arg(long = "isolatedDependencyRoot")]
     isolated_dependency_root: Option<String>,
 
+    /// Follow aliases in fine-grained repositories into repositories that are not fine-grained, loading the destinations and their dependencies so an edit there impacts the aliases' consumers. Set to false when the destinations are many large repositories whose definitions pin their content, such as the wheel repositories behind `rules_python` pip hubs: they are then hashed through their repository definitions and never fetched.
+    #[arg(
+        long = "followAliasesOutOfFineGrainedRepos",
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value_t = true
+    )]
+    follow_aliases_out_of_fine_grained_repos: bool,
+
     #[arg(
         long = "useCquery",
         action = ArgAction::Set,
@@ -719,6 +730,7 @@ fn bazel_options(args: &HashingArgs, verbose: bool) -> Result<BazelOptions> {
         fine_grained_external_repos: repos,
         label_only_module_extensions: args.label_only_module_extensions.iter().cloned().collect(),
         isolated_dependency_root: args.isolated_dependency_root.clone(),
+        follow_alias_inputs: args.follow_aliases_out_of_fine_grained_repos,
         exclude_external_targets: args.exclude_external_targets,
         exclude_targets_query: args.exclude_targets_query.clone(),
         no_bazelrc: false,
@@ -832,7 +844,10 @@ fn fingerprint_flags(
             bazel_diff::cache::LOCAL_ARCHIVE_BUILD_FILE_VERSION.to_string(),
         ),
     ]);
-    if !args.use_cquery && !fine_grained_repos.is_empty() && args.isolated_dependency_root.is_none()
+    if !args.use_cquery
+        && !fine_grained_repos.is_empty()
+        && args.isolated_dependency_root.is_none()
+        && args.follow_aliases_out_of_fine_grained_repos
     {
         flags.insert(
             "fineAliasInputs".into(),
@@ -1088,6 +1103,7 @@ fn get_bazel_options(args: &GetImpactedTargetsArgs, verbose: bool) -> BazelOptio
         fine_grained_external_repos: BTreeSet::new(),
         label_only_module_extensions: BTreeSet::new(),
         isolated_dependency_root: None,
+        follow_alias_inputs: true,
         exclude_external_targets: false,
         exclude_targets_query: None,
         no_bazelrc: args.no_bazelrc,
@@ -1455,6 +1471,9 @@ fn normalize_argument(argument: String) -> String {
         "--no-keep_going" => "--keep_going=false".to_owned(),
         "--no-includeTargetType" => "--includeTargetType=false".to_owned(),
         "--no-excludeExternalTargets" => "--excludeExternalTargets=false".to_owned(),
+        "--no-followAliasesOutOfFineGrainedRepos" => {
+            "--followAliasesOutOfFineGrainedRepos=false".to_owned()
+        }
         "--no-noBazelrc" => "--noBazelrc=false".to_owned(),
         "--no-trackDeps" => "--trackDeps=false".to_owned(),
         "--no-dependencyFingerprint" => "--dependencyFingerprint=false".to_owned(),
@@ -1539,6 +1558,7 @@ mod tests {
             fine_grained_hash_external_repos_file: None,
             label_only_module_extensions: Vec::new(),
             isolated_dependency_root: None,
+            follow_aliases_out_of_fine_grained_repos: true,
             use_cquery: false,
             cquery_expression: None,
             cquery_root_expression: None,

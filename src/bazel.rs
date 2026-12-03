@@ -821,12 +821,30 @@ impl BazelOptions {
                 .filter(|name| name.starts_with("//") && !name.starts_with("//external:"))
                 .map(str::to_owned)
                 .collect::<HashSet<_>>();
-            let repos = defs.lower(
+            let mut repos = defs.lower(
                 self,
                 &canonical_to_apparent,
                 Some(&main_nodes),
                 std::convert::identity,
             );
+            if let Some(mapping) = root_mapping
+                .as_deref()
+                .filter(|_| !self.use_cquery && !defs.label_only.extensions.is_empty())
+            {
+                if let Err(error) = self.narrow_label_only_siblings(
+                    &targets,
+                    mapping,
+                    &canonical_to_apparent,
+                    &defs.label_only,
+                    &mut repos,
+                    version,
+                ) {
+                    self.check_cancelled()?;
+                    eprintln!(
+                        "[Warn] retaining every hidden sibling of label-only extension repositories: {error:#}"
+                    );
+                }
+            }
             if let Some(mapping) = root_mapping.as_deref().filter(|_| observe) {
                 let survey = (module_graph_complete
                     && defs.extensions.complete_mappings
@@ -922,6 +940,190 @@ impl BazelOptions {
                 filegroup_parents,
             },
         })
+    }
+
+    /// An imported repository of a module extension stands in for every sibling nobody imports,
+    /// since an ordinary query never loads its packages. For an extension the user declared
+    /// label-only that is all the query misses, so load the closure of the labels the graph
+    /// actually names in such a repository and keep only the hidden siblings that closure
+    /// reaches. Otherwise a bump to one hidden sibling changes every imported repository of
+    /// the extension, and through them consumers with no path to it (issue #680).
+    ///
+    /// Reachability is by repository: an edge wherever a loaded rule names another
+    /// repository, through the main repository too. A `.bzl` file of the closure has no
+    /// reader the output names, so its repository is reachable from every narrowed one. A
+    /// repository a BUILD file loads from keeps all its siblings, and so does everything
+    /// when the closure cannot be loaded.
+    fn narrow_label_only_siblings(
+        &self,
+        targets: &[Target],
+        root_mapping: &[u8],
+        canonical_to_apparent: &BTreeMap<String, Vec<String>>,
+        label_only: &LabelOnlyRepositories,
+        rows: &mut [RepositoryRow],
+        version: Option<BazelVersion>,
+    ) -> Result<()> {
+        fn repository(label: &str) -> Option<&str> {
+            if label.starts_with("//") {
+                return Some("");
+            }
+            label
+                .strip_prefix("@@")?
+                .split_once("//")
+                .map(|(repository, _)| repository)
+        }
+        let mut canonical_names = HashMap::new();
+        for (canonical, names) in canonical_to_apparent {
+            for name in names {
+                canonical_names.insert(name.as_str(), canonical.as_str());
+            }
+        }
+        let node_canonical = |label: &str| -> String {
+            let name = label.strip_prefix("//external:").unwrap_or(label);
+            canonical_names
+                .get(name)
+                .copied()
+                .unwrap_or(name)
+                .to_owned()
+        };
+        let stands_in = |group: &RepositoryInputGroup, name: &String| {
+            label_only.extensions.contains(&group.extension)
+                && group.labels.binary_search(name).is_err()
+        };
+        let mut narrowed = BTreeMap::<String, Vec<usize>>::new();
+        for (index, row) in rows.iter().enumerate() {
+            let rule = row.target.rule.as_option().expect("repository");
+            if row.generated
+                && row
+                    .memberships
+                    .iter()
+                    .any(|group| stands_in(group, &rule.name))
+            {
+                narrowed
+                    .entry(node_canonical(&rule.name))
+                    .or_default()
+                    .push(index);
+            }
+        }
+        if narrowed.is_empty() {
+            return Ok(());
+        }
+        let mapping =
+            crate::hash::parse_apparent_repo_mapping(&String::from_utf8_lossy(root_mapping));
+        let mut roots = BTreeSet::new();
+        for target in targets {
+            for load in target
+                .source_file
+                .as_option()
+                .into_iter()
+                .flat_map(|file| &file.subinclude)
+            {
+                if let Some(name) = repository(&canonical_query_label(load, &mapping)) {
+                    narrowed.remove(name);
+                }
+            }
+            let Some(rule) = target.rule.as_option() else {
+                continue;
+            };
+            for input in rule
+                .rule_input
+                .iter()
+                .filter(|input| input.starts_with('@'))
+            {
+                let input = canonical_query_label(input, &mapping);
+                if repository(&input).is_some_and(|name| narrowed.contains_key(name)) {
+                    roots.insert(input.into_owned());
+                }
+            }
+        }
+        let mut edges = HashMap::<String, BTreeSet<String>>::new();
+        let mut loaded = BTreeSet::new();
+        if !roots.is_empty() {
+            let mut strict = self.clone();
+            strict.keep_going = false;
+            // The closure must include dependencies the caller may hide.
+            strict.command_options.extend([
+                "--nokeep_going".into(),
+                "--tool_deps".into(),
+                "--implicit_deps".into(),
+                "--proto:rule_inputs_and_outputs".into(),
+            ]);
+            let roots = query_set(&roots)?;
+            let closure = strict.query_with_filtered(
+                &format!("let closure = deps({roots}) in $closure + buildfiles($closure)"),
+                false,
+                version,
+                false,
+                &mut |_, _| {},
+                |row| {
+                    row.rule.as_option().is_some()
+                        || row
+                            .source_file
+                            .as_option()
+                            .is_some_and(|file| file.name.ends_with(".bzl"))
+                },
+            )?;
+            for target in &closure {
+                let Some(name) = target_name(target) else {
+                    continue;
+                };
+                let name = canonical_query_label(name, &mapping);
+                let Some(from) = repository(&name) else {
+                    continue;
+                };
+                let Some(rule) = target.rule.as_option() else {
+                    loaded.insert(from.to_owned());
+                    continue;
+                };
+                for input in &rule.rule_input {
+                    let input = canonical_query_label(input, &mapping);
+                    if let Some(to) = repository(&input).filter(|to| *to != from) {
+                        edges
+                            .entry(from.to_owned())
+                            .or_default()
+                            .insert(to.to_owned());
+                    }
+                }
+            }
+        }
+        for (canonical, indices) in narrowed {
+            let mut reachable = loaded.clone();
+            reachable.insert(canonical);
+            let mut pending: Vec<_> = reachable.iter().cloned().collect();
+            while let Some(name) = pending.pop() {
+                for next in edges.get(&name).into_iter().flatten() {
+                    if reachable.insert(next.clone()) {
+                        pending.push(next.clone());
+                    }
+                }
+            }
+            for index in indices {
+                let RepositoryRow {
+                    target,
+                    memberships,
+                    ..
+                } = &mut rows[index];
+                let rule = target.rule.as_option_mut().expect("repository");
+                let mut kept = Vec::new();
+                memberships.retain(|group| {
+                    if !stands_in(group, &rule.name) {
+                        return true;
+                    }
+                    kept.extend(
+                        group
+                            .labels
+                            .iter()
+                            .filter(|label| reachable.contains(&node_canonical(label)))
+                            .cloned(),
+                    );
+                    false
+                });
+                rule.rule_input.extend(kept);
+                rule.rule_input.sort_unstable();
+                rule.rule_input.dedup();
+            }
+        }
+        Ok(())
     }
 
     /// Follow explicit inputs into already observed external packages. An evaluated

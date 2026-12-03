@@ -662,6 +662,74 @@ fn label_only_extension_bump_does_not_reach_users_of_the_owner_or_its_dependents
     }
 }
 
+// Issue #680. The label-only `packages` extension generates four repositories, of which the root
+// imports `@go_package` and `@stable_package`. `go_package` reaches the hidden `private_spoke`
+// through the hidden `private_bridge`; `stable_package` names no sibling. Only `private_spoke`
+// reads `dependency.version`, so a bump there changes `//:go_consumer` and nothing else. In query
+// mode every imported repository of an extension used to depend on all the siblings nobody
+// imports, so the bump also reached both consumers of `@stable_package`. A label-only extension
+// now keeps only the hidden siblings that the labels named in each imported repository reach.
+// The toolchain of the separate `go_sdk` extension, which is not label-only, must keep reaching
+// `//:uses_sdk` alone.
+#[test]
+fn label_only_hidden_sibling_bump_does_not_reach_users_of_an_unrelated_import() {
+    if !supports_mod_show_repo() {
+        return;
+    }
+    let flags = [
+        "--labelOnlyModuleExtensions",
+        "@dep_rules//:extensions.bzl%packages",
+        "--excludeExternalTargets",
+        "--targetType=Rule",
+    ];
+    let main = |impacted: BTreeSet<String>| -> BTreeSet<String> {
+        impacted
+            .into_iter()
+            .map(|label| label.trim_start_matches("@@").to_owned())
+            .filter(|label| label.starts_with("//") && !label.starts_with("//external:"))
+            .collect()
+    };
+    let set = |labels: &[&str]| -> BTreeSet<String> {
+        labels.iter().copied().map(str::to_owned).collect()
+    };
+    let first = copy_workspace("label_only_hidden_sibling");
+
+    // Bazel agrees on the real edges: only `go_consumer` has a path to the hidden spoke.
+    let reaches_spoke = |target: &str| {
+        let query = std::process::Command::new(bazel())
+            .current_dir(first.path())
+            .args([
+                "query",
+                &format!("somepath({target}, @@dep_rules++packages+private_spoke//:library)"),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            query.status.success(),
+            "{}",
+            String::from_utf8_lossy(&query.stderr)
+        );
+        !String::from_utf8_lossy(&query.stdout).trim().is_empty()
+    };
+    assert!(reaches_spoke("//:go_consumer"));
+    assert!(!reaches_spoke("//:js_consumer"));
+    assert!(!reaches_spoke("//:rust_consumer"));
+
+    // A resolved toolchain from the other extension still reaches its only user.
+    let sdk = copy_workspace("label_only_hidden_sibling");
+    fs::write(sdk.path().join("sdk.version"), "sdk2\n").unwrap();
+    assert_product(first.path(), "//:uses_sdk", "uses_sdk.txt", "sdk1");
+    assert_product(sdk.path(), "//:uses_sdk", "uses_sdk.txt", "sdk2");
+    let impacted = main(diff_local(first.path(), sdk.path(), &flags));
+    assert_eq!(impacted, set(&["//:uses_sdk"]), "sdk toolchain");
+
+    // The hidden spoke's bump reaches the import that depends on it, and only that one.
+    let bumped = copy_workspace("label_only_hidden_sibling");
+    fs::write(bumped.path().join("dependency.version"), "2\n").unwrap();
+    let impacted = main(diff_local(first.path(), bumped.path(), &flags));
+    assert_eq!(impacted, set(&["//:go_consumer"]), "hidden spoke bump");
+}
+
 fn partial_hashes(
     root: &std::path::Path,
     out: &std::path::Path,

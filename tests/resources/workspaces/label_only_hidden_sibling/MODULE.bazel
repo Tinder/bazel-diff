@@ -1,0 +1,19 @@
+module(name = "label_only_hidden_sibling_test")
+
+bazel_dep(name = "dep_rules")
+local_path_override(module_name = "dep_rules", path = "dep_rules")
+
+# The `packages` extension generates four repositories and the root imports two of them.
+# `@go_package` reaches the hidden `private_spoke` through the hidden `private_bridge`;
+# `@stable_package` names no sibling at all. Only `private_spoke` reads dependency.version.
+# The separate `go_sdk` extension supplies a toolchain that `//:uses_sdk` resolves.
+# See issue #680 and external.rs.
+packages = use_extension("@dep_rules//:extensions.bzl", "packages")
+packages.configure(revision = "//:dependency.version")
+use_repo(packages, "go_package", "stable_package")
+
+sdk = use_extension("@dep_rules//:extensions.bzl", "go_sdk")
+sdk.configure(revision = "//:sdk.version")
+use_repo(sdk, "fixture_sdk")
+
+register_toolchains("@fixture_sdk//:registered")

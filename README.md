@@ -1341,7 +1341,11 @@ A few inputs are normalized or extended on the way in:
   extension in `--labelOnlyModuleExtensions` (for example
   `@gazelle//:extensions.bzl%go_deps` or `@rules_rs//rs:extensions.bzl%crate`) asserts that its
   repositories are used only through labels, which the query reports, so the owning module no
-  longer stands in for them. Do not list an extension that generates a toolchain, such as
+  longer stands in for them. Each repository the root imports from such an extension also stops
+  standing in for every sibling nobody imports: one extra `bazel query` loads the dependencies of
+  the labels the graph names in those repositories (fetching them if needed), and each keeps
+  only the hidden siblings that closure reaches. If that query fails, every sibling is kept and
+  a warning is printed. Do not list an extension that generates a toolchain, such as
   `rules_go`'s `go_sdk`: a change to it would be missed. An extension whose name another `.bzl` file of the same
   module also exports is reported and ignored, since Bazel tells their repositories apart only by
   a numeric suffix.

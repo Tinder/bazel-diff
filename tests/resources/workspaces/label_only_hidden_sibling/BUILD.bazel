@@ -1,0 +1,37 @@
+load("@dep_rules//:rules.bzl", "with_sdk")
+
+exports_files([
+    "dependency.version",
+    "sdk.version",
+])
+
+filegroup(
+    name = "go_consumer",
+    srcs = [
+        "sample.go",
+        "@go_package//:library",
+    ],
+)
+
+filegroup(
+    name = "js_consumer",
+    srcs = [
+        "sample.js",
+        "@stable_package//:library",
+    ],
+)
+
+filegroup(
+    name = "rust_consumer",
+    srcs = [
+        "sample.rs",
+        "@stable_package//:library",
+    ],
+)
+
+filegroup(
+    name = "independent",
+    srcs = ["sample.js"],
+)
+
+with_sdk(name = "uses_sdk")

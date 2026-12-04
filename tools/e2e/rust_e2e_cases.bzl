@@ -176,6 +176,10 @@ RUST_E2E_SUITES = [
                 "timeout": "moderate",
             },
             {
+                "name": "external::label_only_hidden_sibling_bump_does_not_reach_users_of_an_unrelated_import",
+                "timeout": "moderate",
+            },
+            {
                 "name": "external::local_archive_build_file_reaches_only_its_own_repository_and_readers",
                 "timeout": "moderate",
             },

@@ -1,0 +1,10 @@
+filegroup(
+    name = "marker",
+    srcs = ["marker.txt"],
+    visibility = ["//visibility:public"],
+)
+
+toolchain_type(
+    name = "fixture_sdk_type",
+    visibility = ["//visibility:public"],
+)

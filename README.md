@@ -902,6 +902,8 @@ Options:
           Module extensions (`@rules_rs//rs:extensions.bzl%crate`) whose repositories are used only through labels, never by resolving a toolchain from one of them. The module that owns such an extension then does not stand in for its repositories, so a lockfile bump impacts only the targets that depend on the bumped repository
       --isolatedDependencyRoot <ISOLATED_DEPENDENCY_ROOT>
           Assert that consumers outside this root-isolated usage reach it through ordinary target inputs or BUILD loads. The named root import must cover every generated repository. Keep the whole usage on each such consumer
+      --followAliasesOutOfFineGrainedRepos[=<FOLLOW_ALIASES_OUT_OF_FINE_GRAINED_REPOS>]
+          Follow aliases in fine-grained repositories into repositories that are not fine-grained, loading the destinations and their dependencies so an edit there impacts the aliases' consumers. Set to false when the destinations are many large repositories whose definitions pin their content, such as the wheel repositories behind `rules_python` pip hubs: they are then hashed through their repository definitions and never fetched [default: true] [possible values: true, false]
       --useCquery[=<USE_CQUERY>]
           [default: false] [possible values: true, false]
       --cqueryRootExpression <CQUERY_ROOT_EXPRESSION>
@@ -1072,6 +1074,8 @@ Options:
           Module extensions (`@rules_rs//rs:extensions.bzl%crate`) whose repositories are used only through labels, never by resolving a toolchain from one of them. The module that owns such an extension then does not stand in for its repositories, so a lockfile bump impacts only the targets that depend on the bumped repository
       --isolatedDependencyRoot <ISOLATED_DEPENDENCY_ROOT>
           Assert that consumers outside this root-isolated usage reach it through ordinary target inputs or BUILD loads. The named root import must cover every generated repository. Keep the whole usage on each such consumer
+      --followAliasesOutOfFineGrainedRepos[=<FOLLOW_ALIASES_OUT_OF_FINE_GRAINED_REPOS>]
+          Follow aliases in fine-grained repositories into repositories that are not fine-grained, loading the destinations and their dependencies so an edit there impacts the aliases' consumers. Set to false when the destinations are many large repositories whose definitions pin their content, such as the wheel repositories behind `rules_python` pip hubs: they are then hashed through their repository definitions and never fetched [default: true] [possible values: true, false]
       --useCquery[=<USE_CQUERY>]
           [default: false] [possible values: true, false]
       --cqueryRootExpression <CQUERY_ROOT_EXPRESSION>
@@ -1190,6 +1194,8 @@ Options:
           Module extensions (`@rules_rs//rs:extensions.bzl%crate`) whose repositories are used only through labels, never by resolving a toolchain from one of them. The module that owns such an extension then does not stand in for its repositories, so a lockfile bump impacts only the targets that depend on the bumped repository
       --isolatedDependencyRoot <ISOLATED_DEPENDENCY_ROOT>
           Assert that consumers outside this root-isolated usage reach it through ordinary target inputs or BUILD loads. The named root import must cover every generated repository. Keep the whole usage on each such consumer
+      --followAliasesOutOfFineGrainedRepos[=<FOLLOW_ALIASES_OUT_OF_FINE_GRAINED_REPOS>]
+          Follow aliases in fine-grained repositories into repositories that are not fine-grained, loading the destinations and their dependencies so an edit there impacts the aliases' consumers. Set to false when the destinations are many large repositories whose definitions pin their content, such as the wheel repositories behind `rules_python` pip hubs: they are then hashed through their repository definitions and never fetched [default: true] [possible values: true, false]
       --useCquery[=<USE_CQUERY>]
           [default: false] [possible values: true, false]
       --cqueryRootExpression <CQUERY_ROOT_EXPRESSION>

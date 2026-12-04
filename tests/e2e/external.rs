@@ -1036,6 +1036,47 @@ config_setting(name = "second", constraint_values = ["@@//:special"])
 }
 
 #[test]
+fn fine_alias_opt_out_never_loads_the_alias_destination() {
+    if !supports_mod_show_repo() {
+        return;
+    }
+    let workspace = copy_workspace("fine_alias_acquisition");
+    let root = workspace.path();
+    // The alias destination's repository can no longer be fetched.
+    edit(&root.join("MODULE.bazel"), |text| {
+        text.replace("path = \"library\"", "path = \"missing_library\"")
+    });
+    let out = tempfile::tempdir().unwrap();
+
+    let followed = generate(
+        root,
+        &out.path().join("followed.json"),
+        &["--fineGrainedHashExternalRepos=@public"],
+    );
+    assert!(
+        !followed.status.success(),
+        "following the alias should fetch the missing repository"
+    );
+
+    let file = out.path().join("opt_out.json");
+    let run = generate(
+        root,
+        &file,
+        &[
+            "--fineGrainedHashExternalRepos=@public",
+            "--no-followAliasesOutOfFineGrainedRepos",
+        ],
+    );
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let hashes = fs::read_to_string(&file).unwrap();
+    assert!(hashes.contains("//:consumer"), "{hashes}");
+}
+
+#[test]
 fn fine_alias_follows_already_returned_aliases_to_its_library() {
     if !supports_mod_show_repo() {
         return;

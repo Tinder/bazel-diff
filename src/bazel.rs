@@ -67,6 +67,11 @@ pub struct BazelOptions {
     /// A root-isolated extension import whose external consumers are discoverable through
     /// ordinary target inputs and BUILD loads.
     pub isolated_dependency_root: Option<String>,
+    /// Whether an alias in a fine-grained repository is followed into a repository that is not
+    /// fine-grained, loading the destination's dependencies so an edit there impacts the alias's
+    /// consumers. When false, such a destination is hashed through its repository definition,
+    /// the same fallback a failed alias discovery uses under `--keep_going`.
+    pub follow_alias_inputs: bool,
     pub exclude_external_targets: bool,
     pub exclude_targets_query: Option<String>,
     pub no_bazelrc: bool,
@@ -793,7 +798,9 @@ impl BazelOptions {
                     );
                 }
             }
-            if let Err(error) = self.acquire_alias_inputs(
+            if !self.follow_alias_inputs {
+                primary_rules.alias_discovery_failed = true;
+            } else if let Err(error) = self.acquire_alias_inputs(
                 &mut targets,
                 root_mapping.as_deref(),
                 version,
@@ -7716,6 +7723,7 @@ mod tests {
             fine_grained_external_repos: BTreeSet::new(),
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
+            follow_alias_inputs: true,
             exclude_external_targets: false,
             exclude_targets_query: None,
             no_bazelrc: false,
@@ -8689,6 +8697,7 @@ mod tests {
             fine_grained_external_repos: BTreeSet::new(),
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
+            follow_alias_inputs: true,
             exclude_external_targets: false,
             exclude_targets_query: None,
             no_bazelrc: false,
@@ -8719,6 +8728,7 @@ mod tests {
             fine_grained_external_repos: BTreeSet::from(["@repo".to_owned()]),
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
+            follow_alias_inputs: true,
             exclude_external_targets: false,
             exclude_targets_query: Some("attr(tags, manual, //...)".into()),
             no_bazelrc: false,
@@ -8768,6 +8778,7 @@ mod tests {
             fine_grained_external_repos: BTreeSet::from(["@repo".to_owned()]),
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
+            follow_alias_inputs: true,
             exclude_external_targets: true,
             exclude_targets_query: None,
             no_bazelrc: false,
@@ -8856,6 +8867,7 @@ mod tests {
             fine_grained_external_repos: BTreeSet::new(),
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
+            follow_alias_inputs: true,
             exclude_external_targets: false,
             exclude_targets_query: None,
             no_bazelrc: false,
@@ -9318,6 +9330,7 @@ exit 1
             fine_grained_external_repos: BTreeSet::new(),
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
+            follow_alias_inputs: true,
             exclude_external_targets: true,
             exclude_targets_query: None,
             no_bazelrc: false,
@@ -9526,6 +9539,7 @@ exit 1
             fine_grained_external_repos: BTreeSet::new(),
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
+            follow_alias_inputs: true,
             exclude_external_targets: true,
             exclude_targets_query: None,
             no_bazelrc: false,
@@ -9577,6 +9591,7 @@ exit 1
             fine_grained_external_repos: BTreeSet::new(),
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
+            follow_alias_inputs: true,
             exclude_external_targets: true,
             exclude_targets_query: None,
             no_bazelrc: false,
@@ -10645,6 +10660,7 @@ exit 1
             fine_grained_external_repos: BTreeSet::new(),
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
+            follow_alias_inputs: true,
             exclude_external_targets: true,
             exclude_targets_query: None,
             no_bazelrc: false,
@@ -10865,6 +10881,7 @@ exit 1
             fine_grained_external_repos: BTreeSet::new(),
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
+            follow_alias_inputs: true,
             exclude_external_targets: true,
             exclude_targets_query: None,
             no_bazelrc: false,
@@ -10967,6 +10984,7 @@ exit 1
             fine_grained_external_repos: BTreeSet::new(),
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
+            follow_alias_inputs: true,
             exclude_external_targets: false,
             exclude_targets_query: None,
             no_bazelrc: false,
@@ -11038,6 +11056,7 @@ exit 1
             fine_grained_external_repos: BTreeSet::new(),
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
+            follow_alias_inputs: true,
             exclude_external_targets: true,
             exclude_targets_query: None,
             no_bazelrc: false,
@@ -11096,6 +11115,7 @@ exit 1
             fine_grained_external_repos: BTreeSet::new(),
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
+            follow_alias_inputs: true,
             exclude_external_targets: true,
             exclude_targets_query: None,
             no_bazelrc: false,

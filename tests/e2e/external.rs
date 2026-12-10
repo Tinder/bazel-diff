@@ -1077,6 +1077,100 @@ fn fine_alias_opt_out_never_loads_the_alias_destination() {
 }
 
 #[test]
+fn fine_alias_opt_out_with_label_only_extension_never_loads_hidden_spokes() {
+    if !supports_mod_show_repo() {
+        return;
+    }
+    let prepare = || {
+        let workspace = copy_workspace("label_only_hidden_sibling");
+        edit(&workspace.path().join("dep_rules/extensions.bzl"), |text| {
+            text.replace(
+                    r#"def _package_impl(ctx):
+    ctx.file("BUILD.bazel", """
+package(default_visibility = ["//visibility:public"])
+filegroup(name = "library", srcs = ["payload.txt"] + %s)
+""" % repr(ctx.attr.deps))
+    ctx.file("payload.txt", ctx.attr.revision)"#,
+                    r#"def _package_impl(ctx):
+    if ctx.attr.unfetchable:
+        fail("hidden spoke must not be fetched")
+    if ctx.attr.alias_to:
+        ctx.file("BUILD.bazel", """
+package(default_visibility = ["//visibility:public"])
+alias(name = "library", actual = %s)
+""" % repr(ctx.attr.alias_to))
+    else:
+        ctx.file("BUILD.bazel", """
+package(default_visibility = ["//visibility:public"])
+filegroup(name = "library", srcs = ["payload.txt"] + %s)
+""" % repr(ctx.attr.deps))
+    ctx.file("payload.txt", ctx.attr.revision)"#,
+                )
+                .replace(
+                    r#"attrs = {"revision": attr.string(), "deps": attr.string_list()},"#,
+                    r#"attrs = {"revision": attr.string(), "deps": attr.string_list(), "alias_to": attr.string(), "unfetchable": attr.bool()},"#,
+                )
+                .replace(
+                    r#"_package(name = "go_package", revision = "go", deps = ["@private_bridge//:library"])"#,
+                    r#"_package(name = "go_package", revision = "go", alias_to = "@private_spoke//:library")"#,
+                )
+                .replace(
+                    r#"_package(name = "private_spoke", revision = revision)"#,
+                    r#"_package(name = "private_spoke", revision = revision, unfetchable = True)"#,
+                )
+        });
+        workspace
+    };
+
+    let first = prepare();
+    let bumped = prepare();
+    fs::write(bumped.path().join("dependency.version"), "2\n").unwrap();
+
+    let flags = [
+        "--fineGrainedHashExternalRepos=@go_package",
+        "--no-followAliasesOutOfFineGrainedRepos",
+        "--labelOnlyModuleExtensions",
+        "@dep_rules//:extensions.bzl%packages",
+        "--excludeExternalTargets",
+        "--includeTargetType",
+    ];
+    let out = tempfile::tempdir().unwrap();
+    let before = out.path().join("before.json");
+    let after = out.path().join("after.json");
+    let result = out.path().join("impacted.txt");
+
+    for (root, path) in [(first.path(), &before), (bumped.path(), &after)] {
+        let run = generate(root, path, &flags);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{stderr}");
+        assert!(
+            !stderr.contains("retaining every hidden sibling"),
+            "narrowing tried to fetch the unfetchable spoke:\n{stderr}"
+        );
+    }
+
+    let diff = impacted(
+        first.path(),
+        &before,
+        &after,
+        &result,
+        &["--targetType=Rule"],
+    );
+    assert!(
+        diff.status.success(),
+        "{}",
+        String::from_utf8_lossy(&diff.stderr)
+    );
+    let main: BTreeSet<String> = fs::read_to_string(&result)
+        .unwrap()
+        .lines()
+        .map(|label| label.trim_start_matches("@@").to_owned())
+        .filter(|label| label.starts_with("//") && !label.starts_with("//external:"))
+        .collect();
+    assert_eq!(main, BTreeSet::from(["//:go_consumer".to_owned()]));
+}
+
+#[test]
 fn fine_alias_follows_already_returned_aliases_to_its_library() {
     if !supports_mod_show_repo() {
         return;

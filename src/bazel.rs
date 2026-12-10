@@ -960,7 +960,9 @@ impl BazelOptions {
     /// repository, through the main repository too. A `.bzl` file of the closure has no
     /// reader the output names, so its repository is reachable from every narrowed one. A
     /// repository a BUILD file loads from keeps all its siblings, and so does everything
-    /// when the closure cannot be loaded.
+    /// when the closure cannot be loaded. When `--followAliasesOutOfFineGrainedRepos` is
+    /// false, fine-grained repositories also keep all of their hidden siblings so Bazel does
+    /// not fetch their alias destinations.
     fn narrow_label_only_siblings(
         &self,
         targets: &[Target],
@@ -1017,6 +1019,20 @@ impl BazelOptions {
         }
         let mapping =
             crate::hash::parse_apparent_repo_mapping(&String::from_utf8_lossy(root_mapping));
+        if !self.follow_alias_inputs {
+            for repo in &self.fine_grained_external_repos {
+                let name = repo.trim_start_matches('@');
+                let canonical = if repo.starts_with("@@") {
+                    name
+                } else {
+                    mapping.get(name).map_or(name, String::as_str)
+                };
+                narrowed.remove(canonical);
+            }
+            if narrowed.is_empty() {
+                return Ok(());
+            }
+        }
         let mut roots = BTreeSet::new();
         for target in targets {
             for load in target
@@ -12345,5 +12361,72 @@ esac
             "{error}"
         );
         assert_eq!(query_calls(incompatible.path()).len(), 2);
+    }
+
+    #[test]
+    fn narrow_label_only_siblings_skips_fine_grained_repos_without_alias_following() {
+        let workspace = tempfile::tempdir().unwrap();
+        let mut options = test_options(
+            workspace.path().to_path_buf(),
+            PathBuf::from("/missing/bazel"),
+        );
+        options.follow_alias_inputs = false;
+        options.fine_grained_external_repos = BTreeSet::from([
+            "@pip_hub".to_owned(),
+            "@@rules_python++pip+pip_canon".to_owned(),
+        ]);
+
+        let extension = "rules_python++pip";
+        let spokes = Arc::new(RepositoryInputGroup {
+            extension: extension.to_owned(),
+            labels: vec!["//external:rules_python++pip+wheel_a".to_owned()],
+        });
+        let make_row = |name: &str| RepositoryRow {
+            target: rule_target(name),
+            memberships: vec![Arc::clone(&spokes)],
+            generated: true,
+            setup_hash: None,
+            ordinary_complete: true,
+        };
+        let mut rows = vec![
+            make_row("//external:pip_hub"),
+            make_row("//external:rules_python++pip+pip_canon"),
+        ];
+        let canonical_to_apparent = BTreeMap::from([
+            (
+                "rules_python++pip+pip_hub".to_owned(),
+                vec!["pip_hub".to_owned()],
+            ),
+            (
+                "rules_python++pip+pip_canon".to_owned(),
+                vec!["pip_canon".to_owned()],
+            ),
+        ]);
+        let root_mapping =
+            br#"{"pip_hub":"rules_python++pip+pip_hub","pip_canon":"rules_python++pip+pip_canon"}"#;
+        let targets = vec![
+            rule_with_inputs("//app:a", &["@pip_hub//pkg:pkg"]),
+            rule_with_inputs("//app:b", &["@@rules_python++pip+pip_canon//pkg:pkg"]),
+        ];
+        let label_only = LabelOnlyRepositories {
+            extensions: BTreeSet::from([extension.to_owned()]),
+            owner_exemptions: BTreeSet::new(),
+        };
+
+        options
+            .narrow_label_only_siblings(
+                &targets,
+                root_mapping,
+                &canonical_to_apparent,
+                &label_only,
+                &mut rows,
+                None,
+            )
+            .unwrap();
+
+        for row in &rows {
+            assert_eq!(row.memberships.len(), 1);
+            assert!(row.target.rule.as_option().unwrap().rule_input.is_empty());
+        }
     }
 }

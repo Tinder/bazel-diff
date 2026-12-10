@@ -112,6 +112,10 @@ RUST_E2E_SUITES = [
                 "timeout": "moderate",
             },
             {
+                "name": "external::fine_alias_opt_out_with_label_only_extension_never_loads_hidden_spokes",
+                "timeout": "moderate",
+            },
+            {
                 "name": "external::fine_alias_to_a_source_tracks_its_contents_and_visibility",
                 "timeout": "moderate",
             },

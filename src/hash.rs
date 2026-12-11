@@ -484,6 +484,7 @@ fn hash_targets_with_environment(
     let mut verification = verification
         .map(|query| ConfiguredCoverage::new(query, &targets, &definition_digests, options));
     let mut source_hasher = SourceHasher {
+        fine_grained_index: OnceLock::new(),
         workspace: &options.bazel.workspace,
         tree: options.partial_tree.as_deref(),
         content_hashes: options.content_hashes.as_ref(),
@@ -936,6 +937,7 @@ fn hash_targets_with_environment(
         always_affected_seed: unique_invocation_seed(),
         components: Components::default(),
         recorder,
+        fine_grained_inputs: Default::default(),
     };
     // `--order_output=no` makes the query order arbitrary. Keep output and fallback resolution
     // deterministic even though component digests are independent of their entry point.
@@ -1615,6 +1617,7 @@ impl Labels {
         mapping: &HashMap<String, String>,
     ) -> QualifiedInputs<'a> {
         let mut qualified = QualifiedInputs::new();
+        let fine = &FineGrainedRepos::new(fine, mapping);
         for (
             name,
             AliasSource {
@@ -1812,6 +1815,7 @@ impl Labels {
         targets: &mut Vec<HashTarget>,
     ) -> RepositoryViews<'a> {
         let mut requested = BTreeMap::<String, Vec<(usize, &str)>>::new();
+        let fine = &FineGrainedRepos::new(fine, mapping);
         for (id, operands) in qualified {
             let Some(node) = self.slots.get(*id).and_then(|slot| slot.rule.as_ref()) else {
                 continue;
@@ -2018,6 +2022,9 @@ impl Labels {
     ) {
         let empty = HashMap::new();
         let canonical_fine = fine.iter().any(|repo| repo.starts_with("@@"));
+        // A rule sees the translation only when it needs it, so there is one index per map.
+        let fine_translated = &FineGrainedRepos::new(fine, mapping);
+        let fine_untranslated = &FineGrainedRepos::new(fine, &empty);
         let work: Vec<_> = self
             .slots
             .iter_mut()
@@ -2035,10 +2042,10 @@ impl Labels {
         let prepared = hash_pool().install(|| {
             work.into_par_iter()
                 .map(|(index, mut inputs, declarations)| {
-                    let canonical = if needs_repo_nodes(&inputs, canonical_fine) {
-                        mapping
+                    let (fine, canonical) = if needs_repo_nodes(&inputs, canonical_fine) {
+                        (fine_translated, mapping)
                     } else {
-                        &empty
+                        (fine_untranslated, &empty)
                     };
                     for i in 0..inputs.len() {
                         if let Some(definition) = views
@@ -2168,6 +2175,8 @@ struct HashContext<'a> {
     components: Components<Rc<RuleNode>, (TargetDigest, Option<RuleRecipe>)>,
     /// Partial-graph mode: collects every rule's recipe as it is hashed.
     recorder: Option<RecipeRecorder>,
+    /// The fine-grained index for rules hashed without and with the canonical translation.
+    fine_grained_inputs: [OnceCell<FineGrainedRepos>; 2],
 }
 
 impl HashContext<'_> {
@@ -2300,14 +2309,12 @@ impl HashContext<'_> {
             // name `query` prints, so a plain `query` or WORKSPACE run never pays for the extra
             // `bazel mod` call.
             let empty_repo_nodes = HashMap::new();
-            let canonical_repo_nodes = if needs_repo_nodes(
+            let fine = &self.options.bazel.fine_grained_external_repos;
+            let translated = needs_repo_nodes(
                 &rule.rule.rule_input,
-                self.options
-                    .bazel
-                    .fine_grained_external_repos
-                    .iter()
-                    .any(|repo| repo.starts_with("@@")),
-            ) {
+                fine.iter().any(|repo| repo.starts_with("@@")),
+            );
+            let canonical_repo_nodes = if translated {
                 self.source_hasher.external_resolver.canonical_repo_nodes()
             } else {
                 &empty_repo_nodes
@@ -2315,7 +2322,8 @@ impl HashContext<'_> {
             rule_inputs(
                 &rule.rule,
                 self.options.bazel.use_cquery,
-                &self.options.bazel.fine_grained_external_repos,
+                self.fine_grained_inputs[usize::from(translated)]
+                    .get_or_init(|| FineGrainedRepos::new(fine, canonical_repo_nodes)),
                 canonical_repo_nodes,
             )
         };
@@ -3230,7 +3238,7 @@ fn hash_attribute(
 fn rule_inputs<'a>(
     rule: &'a Rule,
     use_cquery: bool,
-    fine_grained_repos: &BTreeSet<String>,
+    fine_grained_repos: &FineGrainedRepos,
     canonical_repo_nodes: &HashMap<String, String>,
 ) -> Vec<Cow<'a, str>> {
     let external_synthetic = rule
@@ -3301,7 +3309,7 @@ fn external_input_repo<'a>(
 /// the node never reached any main-repository target.
 pub(crate) fn transform_external_input<'a>(
     input: &'a str,
-    fine_grained_repos: &BTreeSet<String>,
+    fine_grained_repos: &FineGrainedRepos,
     canonical_repo_nodes: &HashMap<String, String>,
 ) -> Cow<'a, str> {
     let Some((name, node)) = external_input_repo(input, canonical_repo_nodes) else {
@@ -3313,30 +3321,53 @@ pub(crate) fn transform_external_input<'a>(
     // `//external:<spoke>` seed and changes stop propagating. Users may name the repository by
     // either its apparent name (`@pip`) or, in cquery mode, its canonical name
     // (`@@rules_python++pip+pip`).
-    if names_fine_grained_repo(name, node, fine_grained_repos, canonical_repo_nodes) {
+    if fine_grained_repos.contains(name, node) {
         return Cow::Borrowed(input);
     }
     Cow::Owned(format!("//external:{node}"))
 }
 
-/// Whether a label's repository -- `name` as the label spells it, `node` its `//external:` node
-/// name -- is one the user fine-grained, by its apparent name (`@crates`) or its canonical name
-/// (`@@rules_rs++crate+crates`). Rule inputs and source files share this, so a repository
-/// fine-grained under either name is treated the same way when it is printed under the other.
-fn names_fine_grained_repo(
-    name: &str,
-    node: &str,
-    fine_grained_repos: &BTreeSet<String>,
-    canonical_repo_nodes: &HashMap<String, String>,
-) -> bool {
-    fine_grained_repos.iter().any(|repo| {
-        let repo = repo.trim_start_matches('@');
-        repo == name
-            || repo == node
-            || canonical_repo_nodes
-                .get(repo)
-                .is_some_and(|repo_node| repo_node == node)
-    })
+/// The repositories the user fine-grained, indexed for the per-input membership check.
+///
+/// A repository is fine-grained when the user named it by its apparent name (`@crates`) or its
+/// canonical name (`@@rules_rs++crate+crates`), and a label can print it under either. Rule inputs
+/// and source files share this, so a repository fine-grained under one name is treated the same
+/// way when it is printed under the other.
+///
+/// The answer depends only on the entries and on `canonical_repo_nodes` (canonical -> node name),
+/// never on the input, so both are folded into two sets once. Scanning the entries per input
+/// instead made hashing cost external inputs x fine-grained entries (#687). Build one index per
+/// (entries, map) pair, outside any per-input or per-rule loop.
+#[derive(Debug, Default)]
+pub(crate) struct FineGrainedRepos {
+    /// The entries, without their leading `@`s.
+    names: HashSet<String>,
+    /// The `//external:` node of every entry `canonical_repo_nodes` translates.
+    nodes: HashSet<String>,
+}
+
+impl FineGrainedRepos {
+    pub(crate) fn new(
+        fine_grained_repos: &BTreeSet<String>,
+        canonical_repo_nodes: &HashMap<String, String>,
+    ) -> Self {
+        let names: HashSet<String> = fine_grained_repos
+            .iter()
+            .map(|repo| repo.trim_start_matches('@').to_owned())
+            .collect();
+        let nodes = names
+            .iter()
+            .filter_map(|name| canonical_repo_nodes.get(name))
+            .cloned()
+            .collect();
+        Self { names, nodes }
+    }
+
+    /// Whether a label's repository -- `name` as the label spells it, `node` its `//external:`
+    /// node name -- is fine-grained.
+    fn contains(&self, name: &str, node: &str) -> bool {
+        self.names.contains(name) || self.names.contains(node) || self.nodes.contains(node)
+    }
 }
 
 fn rule_tags(rule: &Rule) -> HashSet<&str> {
@@ -3387,6 +3418,10 @@ struct SourceHasher<'a> {
     content_hashes: Option<&'a BTreeMap<String, String>>,
     modified_filepaths: &'a BTreeSet<PathBuf>,
     fine_grained_external_repos: BTreeSet<String>,
+    /// `fine_grained_external_repos` indexed against the resolver's canonical repository nodes.
+    /// Built on first use and kept per hasher: clones of one resolver serve hashers with
+    /// different fine-grained sets.
+    fine_grained_index: OnceLock<FineGrainedRepos>,
     external_resolver: ExternalRepoResolver,
 }
 
@@ -3770,7 +3805,11 @@ impl SourceHasher<'_> {
                     } else {
                         repo
                     };
-                    names_fine_grained_repo(repo, node, &self.fine_grained_external_repos, nodes)
+                    self.fine_grained_index
+                        .get_or_init(|| {
+                            FineGrainedRepos::new(&self.fine_grained_external_repos, nodes)
+                        })
+                        .contains(repo, node)
                 });
             if !fine_grained {
                 return Ok(None);
@@ -4096,6 +4135,34 @@ impl HashingCommand for BazelOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The one-shot forms of the functions below, for tests that state the fine-grained set as
+    /// the user gives it. Production code builds the [`FineGrainedRepos`] index once per loop.
+    fn transform_external_input<'a>(
+        input: &'a str,
+        fine_grained_repos: &BTreeSet<String>,
+        canonical_repo_nodes: &HashMap<String, String>,
+    ) -> Cow<'a, str> {
+        super::transform_external_input(
+            input,
+            &FineGrainedRepos::new(fine_grained_repos, canonical_repo_nodes),
+            canonical_repo_nodes,
+        )
+    }
+
+    fn rule_inputs<'a>(
+        rule: &'a Rule,
+        use_cquery: bool,
+        fine_grained_repos: &BTreeSet<String>,
+        canonical_repo_nodes: &HashMap<String, String>,
+    ) -> Vec<Cow<'a, str>> {
+        super::rule_inputs(
+            rule,
+            use_cquery,
+            &FineGrainedRepos::new(fine_grained_repos, canonical_repo_nodes),
+            canonical_repo_nodes,
+        )
+    }
     use crate::proto::blaze_query::{
         attribute, Attribute, ConfiguredRuleInput, GeneratedFile, SourceFile,
     };
@@ -4949,6 +5016,141 @@ esac
         );
     }
 
+    /// The per-entry scan [`FineGrainedRepos`] replaced (#687), kept as the oracle: the index must
+    /// answer exactly what scanning every entry did.
+    fn scan_names_fine_grained_repo(
+        name: &str,
+        node: &str,
+        fine_grained_repos: &BTreeSet<String>,
+        canonical_repo_nodes: &HashMap<String, String>,
+    ) -> bool {
+        fine_grained_repos.iter().any(|repo| {
+            let repo = repo.trim_start_matches('@');
+            repo == name
+                || repo == node
+                || canonical_repo_nodes
+                    .get(repo)
+                    .is_some_and(|repo_node| repo_node == node)
+        })
+    }
+
+    #[test]
+    fn fine_grained_index_answers_what_the_per_entry_scan_did() {
+        // Two apparent names for one repository, a module the root maps, and repositories it
+        // does not map at all.
+        let nodes = HashMap::from([
+            ("rules_rs+".to_owned(), "rules_rs".to_owned()),
+            ("rules_rs++crate+crates".to_owned(), "crates".to_owned()),
+            ("owner++pulls+pull_0".to_owned(), "pull_0".to_owned()),
+            ("owner++pulls+pull_1".to_owned(), "pull_0".to_owned()),
+        ]);
+        let empty = HashMap::new();
+        let repos = [
+            "crates",
+            "rules_rs",
+            "rules_rs+",
+            "rules_rs++crate+crates",
+            "rules_rs++crate+crates_other",
+            "owner++pulls+pull_0",
+            "owner++pulls+pull_1",
+            "pull_0",
+            "hidden++ext+repo",
+            "unrelated",
+        ];
+        // Every repository under every spelling an entry can take, alone and in pairs, plus the
+        // empty set.
+        let entries: Vec<String> = repos
+            .iter()
+            .flat_map(|repo| ["", "@", "@@"].map(|prefix| format!("{prefix}{repo}")))
+            .collect();
+        let mut sets = vec![BTreeSet::new()];
+        for (i, first) in entries.iter().enumerate() {
+            sets.push(BTreeSet::from([first.clone()]));
+            for second in &entries[i + 1..] {
+                sets.push(BTreeSet::from([first.clone(), second.clone()]));
+            }
+        }
+        for mapping in [&nodes, &empty] {
+            for fine in &sets {
+                let index = FineGrainedRepos::new(fine, mapping);
+                for name in repos {
+                    // A label's node is its own name or what the map translates it to; the
+                    // check must also agree on pairs no label produces.
+                    for node in repos {
+                        assert_eq!(
+                            index.contains(name, node),
+                            scan_names_fine_grained_repo(name, node, fine, mapping),
+                            "name {name:?}, node {node:?}, fine-grained {fine:?}, \
+                             translated: {}",
+                            !mapping.is_empty()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Issue #687: deciding whether an external rule input belongs to a fine-grained repository
+    /// scanned the whole `--fineGrainedHashExternalReposFile` set, with a `canonical_repo_nodes`
+    /// lookup per entry, once per input. Most inputs name repositories that are not fine-grained,
+    /// so every one of them paid for the full scan and hashing cost grew as external inputs x
+    /// fine-grained entries (520 of 833 post-query CPU seconds on the reporter's monorepo).
+    ///
+    /// The shape is the reporter's: canonically spelled entries for one extension's repositories,
+    /// and a rule whose inputs all point at other repositories. Growing the fine-grained set from
+    /// one entry to 2,000 must not change what an input costs. The bound is a ratio of two
+    /// best-of-five timings taken in the same process, so it holds in any build mode: the scan is
+    /// two to three orders of magnitude over it, a set lookup is at parity.
+    #[test]
+    #[cfg_attr(miri, ignore = "wall-clock scaling check")]
+    fn fine_grained_check_cost_does_not_grow_with_the_number_of_fine_grained_repos() {
+        const FINE_GRAINED_REPOS: usize = 2_000;
+        const EXTERNAL_INPUTS: usize = 2_000;
+        const MAX_SLOWDOWN: f64 = 10.0;
+
+        let canonical = |i: usize| format!("owner++pulls+pull_{i}");
+        let nodes: HashMap<String, String> = (0..FINE_GRAINED_REPOS)
+            .map(|i| (canonical(i), format!("pull_{i}")))
+            .collect();
+        let one = BTreeSet::from([format!("@@{}", canonical(0))]);
+        let many: BTreeSet<String> = (0..FINE_GRAINED_REPOS)
+            .map(|i| format!("@@{}", canonical(i)))
+            .collect();
+        let rule = Rule {
+            name: "//pkg:consumer".into(),
+            rule_class: "sh_library".into(),
+            rule_input: (0..EXTERNAL_INPUTS)
+                .map(|i| format!("@lib_{i}//:lib"))
+                .collect(),
+            ..Default::default()
+        };
+
+        let best_of_five = |fine: &BTreeSet<String>| {
+            let fine = FineGrainedRepos::new(fine, &nodes);
+            (0..5)
+                .map(|_| {
+                    let started = Instant::now();
+                    let inputs = super::rule_inputs(&rule, false, &fine, &nodes);
+                    let elapsed = started.elapsed();
+                    // No input is in a fine-grained repository: each keeps its raw label and
+                    // gains its `//external:` node, whatever the size of the set.
+                    assert_eq!(inputs.len(), 2 * EXTERNAL_INPUTS);
+                    elapsed
+                })
+                .min()
+                .unwrap()
+        };
+        let baseline = best_of_five(&one);
+        let scaled = best_of_five(&many);
+        let slowdown = scaled.as_secs_f64() / baseline.as_secs_f64().max(f64::EPSILON);
+        assert!(
+            slowdown < MAX_SLOWDOWN,
+            "{EXTERNAL_INPUTS} external inputs took {scaled:?} against {FINE_GRAINED_REPOS} \
+             fine-grained repositories and {baseline:?} against one: {slowdown:.0}x slower, \
+             so the check is linear in the fine-grained set (issue #687)"
+        );
+    }
+
     /// Issue #522 end to end through the hasher: `//:consumer` names `@@dep+//:data` (as cquery
     /// prints `@dep//:data`), and `dep` is patched through `single_version_override`, so the
     /// patch is hashed into `//external:dep`. Editing the patch must flip the consumer.
@@ -5041,6 +5243,7 @@ esac
         };
         let modified = BTreeSet::new();
         let hasher = |fine_grained: &[&str]| SourceHasher {
+            fine_grained_index: OnceLock::new(),
             tree: None,
             workspace: workspace.path(),
             content_hashes: None,
@@ -5109,6 +5312,7 @@ esac
         fs::write(&external_source, "external").unwrap();
         let modified = BTreeSet::new();
         let mut hasher = SourceHasher {
+            fine_grained_index: OnceLock::new(),
             tree: None,
             workspace: workspace.path(),
             content_hashes: None,
@@ -6923,6 +7127,7 @@ printf '%s\n' "$stdout"
         };
         let modified = BTreeSet::new();
         let hasher = SourceHasher {
+            fine_grained_index: OnceLock::new(),
             tree: None,
             workspace: workspace.path(),
             content_hashes: None,
@@ -6964,6 +7169,7 @@ printf '%s\n' "$stdout"
         };
         let modified = BTreeSet::new();
         let hasher = SourceHasher {
+            fine_grained_index: OnceLock::new(),
             tree: None,
             workspace: workspace.path(),
             content_hashes: None,
@@ -7051,6 +7257,7 @@ printf '%s\n' "$stdout"
             ..Default::default()
         };
         let hasher = SourceHasher {
+            fine_grained_index: OnceLock::new(),
             tree: None,
             workspace: &canonical,
             content_hashes: None,
@@ -7137,6 +7344,7 @@ printf '%s\n' "$stdout"
         };
         let modified = BTreeSet::new();
         let hasher = SourceHasher {
+            fine_grained_index: OnceLock::new(),
             tree: None,
             workspace: workspace.path(),
             content_hashes: Some(&content_hashes),
@@ -7163,6 +7371,7 @@ printf '%s\n' "$stdout"
         );
 
         let not_fine_grained = SourceHasher {
+            fine_grained_index: OnceLock::new(),
             tree: None,
             workspace: workspace.path(),
             content_hashes: Some(&content_hashes),
@@ -7293,6 +7502,7 @@ printf '%s\n' "$stdout"
         };
         let modified = BTreeSet::new();
         let hasher = SourceHasher {
+            fine_grained_index: OnceLock::new(),
             tree: None,
             workspace: workspace.path(),
             content_hashes: None,
@@ -7339,6 +7549,7 @@ printf '%s\n' "$stdout"
         fs::write(directory.join("a.txt"), "a").unwrap();
         let unrelated = BTreeSet::from([PathBuf::from("other/file.txt")]);
         let scoped_out = SourceHasher {
+            fine_grained_index: OnceLock::new(),
             tree: None,
             workspace: workspace.path(),
             content_hashes: None,
@@ -7354,6 +7565,7 @@ printf '%s\n' "$stdout"
         );
         let inside = BTreeSet::from([PathBuf::from("pkg/testdata/a.txt")]);
         let scoped_in = SourceHasher {
+            fine_grained_index: OnceLock::new(),
             tree: None,
             workspace: workspace.path(),
             content_hashes: None,
@@ -7596,6 +7808,7 @@ printf '%s\n' "$stdout"
         };
         let modified = BTreeSet::new();
         let hasher = SourceHasher {
+            fine_grained_index: OnceLock::new(),
             tree: None,
             workspace: workspace.path(),
             content_hashes: None,

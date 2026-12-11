@@ -395,12 +395,10 @@ impl BazelOptions {
                 .collect();
             let affected = affected_repositories(repository_rows, &families);
             let nodes = crate::hash::canonical_repo_nodes(&graph.mapping);
+            let fine =
+                crate::hash::FineGrainedRepos::new(&self.fine_grained_external_repos, &nodes);
             let is_boundary = |name: &str| {
-                let companion = crate::hash::transform_external_input(
-                    name,
-                    &self.fine_grained_external_repos,
-                    &nodes,
-                );
+                let companion = crate::hash::transform_external_input(name, &fine, &nodes);
                 affected.contains(companion.as_ref())
                     || repository(name)
                         .and_then(super::extension_usage_prefix)
@@ -1029,6 +1027,7 @@ impl BazelOptions {
         // Preserve the external setup inputs of pinned archives reached from
         // a supplier. Their BUILD rules can have additional label dependencies.
         let nodes = crate::hash::canonical_repo_nodes(&graph.mapping);
+        let fine = crate::hash::FineGrainedRepos::new(&self.fine_grained_external_repos, &nodes);
         let mut pending = missing;
         pending.extend(missing_declarations);
         let mut visited = HashSet::new();
@@ -1057,11 +1056,7 @@ impl BazelOptions {
                     continue;
                 }
                 for child in super::target_inputs(row).map(|name| graph.canonical(name)) {
-                    let companion = crate::hash::transform_external_input(
-                        &child,
-                        &self.fine_grained_external_repos,
-                        &nodes,
-                    );
+                    let companion = crate::hash::transform_external_input(&child, &fine, &nodes);
                     if let Some(digest) =
                         graph.archive_setups.get(companion.as_ref()).filter(|_| {
                             !repository(&child).is_some_and(|repo| graph.fine.contains(repo))

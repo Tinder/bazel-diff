@@ -1415,7 +1415,7 @@ Windows amd64: download `bazel-diff-rust-windows-amd64.exe` from the
 With Bazel 8 or higher, add the following to your `MODULE.bazel`:
 
 ```bazel
-bazel_dep(name = "bazel-diff", version = "82.0.0")
+bazel_dep(name = "bazel-diff", version = "83.0.0")
 ```
 
 You can now run the tool with:
@@ -1481,24 +1481,24 @@ bazel run :bazel-diff --config=verbose -- --help
   </tr>
   <tr>
     <td align="center"><a href="https://github.com/rdark"><img src="https://avatars.githubusercontent.com/u/260691?s=64" width="64" alt="rdark"/><br/><sub><b>rdark</b></sub></a></td>
+    <td align="center"><a href="https://github.com/chuxiongshen"><img src="https://avatars.githubusercontent.com/u/188926692?s=64" width="64" alt="Chuxiong Shen"/><br/><sub><b>Chuxiong Shen</b></sub></a></td>
     <td align="center"><a href="https://github.com/csmoe"><img src="https://avatars.githubusercontent.com/u/35686186?s=64" width="64" alt="csmoe"/><br/><sub><b>csmoe</b></sub></a></td>
     <td align="center"><a href="https://github.com/alexnovak"><img src="https://avatars.githubusercontent.com/u/7763722?s=64" width="64" alt="Alex Novak"/><br/><sub><b>Alex Novak</b></sub></a></td>
     <td align="center"><a href="https://github.com/BarrettStephen"><img src="https://avatars.githubusercontent.com/u/9559818?s=64" width="64" alt="Stephen Barrett"/><br/><sub><b>Stephen Barrett</b></sub></a></td>
     <td align="center"><a href="https://github.com/ViggedalZenseact"><img src="https://avatars.githubusercontent.com/u/174004696?s=64" width="64" alt="ViggedalZenseact"/><br/><sub><b>ViggedalZenseact</b></sub></a></td>
-    <td align="center"><a href="https://github.com/corypaik"><img src="https://avatars.githubusercontent.com/u/36490981?s=64" width="64" alt="Cory Paik"/><br/><sub><b>Cory Paik</b></sub></a></td>
   </tr>
   <tr>
+    <td align="center"><a href="https://github.com/corypaik"><img src="https://avatars.githubusercontent.com/u/36490981?s=64" width="64" alt="Cory Paik"/><br/><sub><b>Cory Paik</b></sub></a></td>
     <td align="center"><sub><b>Ted Kaplan</b></sub></td>
     <td align="center"><a href="https://github.com/sharmila-oai"><img src="https://avatars.githubusercontent.com/u/257629015?s=64" width="64" alt="Sharmila"/><br/><sub><b>Sharmila</b></sub></a></td>
     <td align="center"><a href="https://github.com/dkostyrev"><img src="https://avatars.githubusercontent.com/u/183590?s=64" width="64" alt="Dmitrii Kostyrev"/><br/><sub><b>Dmitrii Kostyrev</b></sub></a></td>
     <td align="center"><a href="https://github.com/jmthvt"><img src="https://avatars.githubusercontent.com/u/1737199?s=64" width="64" alt="Jérémy Mathevet"/><br/><sub><b>Jérémy Mathevet</b></sub></a></td>
     <td align="center"><a href="https://github.com/nikhilbirmiwal"><img src="https://avatars.githubusercontent.com/u/65141192?s=64" width="64" alt="Nikhil Birmiwal"/><br/><sub><b>Nikhil Birmiwal</b></sub></a></td>
-    <td align="center"><a href="https://github.com/morozov"><img src="https://avatars.githubusercontent.com/u/59683?s=64" width="64" alt="Sergei Morozov"/><br/><sub><b>Sergei Morozov</b></sub></a></td>
   </tr>
   <tr>
+    <td align="center"><a href="https://github.com/morozov"><img src="https://avatars.githubusercontent.com/u/59683?s=64" width="64" alt="Sergei Morozov"/><br/><sub><b>Sergei Morozov</b></sub></a></td>
     <td align="center"><a href="https://github.com/fahhem"><img src="https://avatars.githubusercontent.com/u/306100?s=64" width="64" alt="Fahrzin Hemmati"/><br/><sub><b>Fahrzin Hemmati</b></sub></a></td>
     <td align="center"><a href="https://github.com/JaimeLennox"><img src="https://avatars.githubusercontent.com/u/1424638?s=64" width="64" alt="Jaime Lennox"/><br/><sub><b>Jaime Lennox</b></sub></a></td>
-    <td align="center"><a href="https://github.com/chuxiongshen"><img src="https://avatars.githubusercontent.com/u/188926692?s=64" width="64" alt="Chuxiong Shen"/><br/><sub><b>Chuxiong Shen</b></sub></a></td>
     <td align="center"><a href="https://github.com/bala-evani-ai"><img src="https://avatars.githubusercontent.com/u/241827517?s=64" width="64" alt="Balasubramanyam Evani"/><br/><sub><b>Balasubramanyam Evani</b></sub></a></td>
     <td align="center"><a href="https://github.com/ekohlwey"><img src="https://avatars.githubusercontent.com/u/472537?s=64" width="64" alt="Ed Kohlwey"/><br/><sub><b>Ed Kohlwey</b></sub></a></td>
     <td align="center"><a href="https://github.com/ahewitson-ops"><img src="https://avatars.githubusercontent.com/u/285948060?s=64" width="64" alt="Andrew Hewitson"/><br/><sub><b>Andrew Hewitson</b></sub></a></td>

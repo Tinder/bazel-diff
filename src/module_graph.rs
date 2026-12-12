@@ -3,7 +3,7 @@ use crate::model::{impacted_targets, HashFileData};
 use crate::proto::blaze_query::Target;
 use anyhow::Result;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Module {
@@ -123,6 +123,84 @@ pub fn impacted_with_module_changes(
     impacted_with_module_query(from, to, bazel.is_some(), |expression| {
         bazel.unwrap().query(expression, false)
     })
+}
+
+/// Replay the module overlay on the two complete, unconfigured graphs produced during
+/// hashing. This is a shadow path: callers must bind the edges to the exact hash captures
+/// and compare downstream selections before letting it drive CI. It never opens Bazel.
+pub fn shadow_impacted_with_module_edges(
+    from: &HashFileData,
+    to: &HashFileData,
+    from_edges: &BTreeMap<String, Vec<String>>,
+    to_edges: &BTreeMap<String, Vec<String>>,
+) -> Result<BTreeSet<String>> {
+    fn module_graph(file: &HashFileData) -> Result<&str> {
+        anyhow::ensure!(
+            file.configured_roots.is_none() && file.partial.is_none(),
+            "module shadow requires full unconfigured hash captures"
+        );
+        let graph = file.module_graph_json.as_deref().unwrap_or_default();
+        anyhow::ensure!(
+            usable_module_graph(graph),
+            "module shadow needs a usable Bzlmod graph"
+        );
+        Ok(graph)
+    }
+    let changed = changed_modules(module_graph(from)?, module_graph(to)?);
+    let mut impacted = impacted_targets(&from.hashes, &to.hashes, None, true)?
+        .into_iter()
+        .filter(|label| workspace_label(label))
+        .collect::<BTreeSet<_>>();
+    for (file, edges) in [(from, from_edges), (to, to_edges)] {
+        anyhow::ensure!(
+            file.hashes.keys().eq(edges.keys()),
+            "module shadow edge roster does not match hash roster"
+        );
+        let mut reverse: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut visited = HashSet::new();
+        let mut pending = Vec::new();
+        for (label, deps) in edges {
+            for dep in deps {
+                anyhow::ensure!(
+                    file.hashes.contains_key(dep),
+                    "module shadow edge has no endpoint: {dep}"
+                );
+                reverse.entry(dep).or_default().push(label);
+            }
+            let repo = label
+                .strip_prefix("@@")
+                .and_then(|label| label.split_once("//"))
+                .map(|(repo, _)| repo);
+            if repo.is_some_and(|repo| {
+                changed
+                    .iter()
+                    .any(|m| canonical_is_base_for_module(repo, m))
+            }) {
+                visited.insert(label.as_str());
+                pending.push(label.as_str());
+            }
+        }
+        // Traverse the two graphs independently. Unioning their edges would create paths
+        // that never existed at either revision; baseline traversal still catches removals.
+        while let Some(label) = pending.pop() {
+            if workspace_label(label) && to.hashes.contains_key(label) {
+                impacted.insert(label.to_owned());
+            }
+            if let Some(dependents) = reverse.get(label) {
+                pending.extend(
+                    dependents
+                        .iter()
+                        .copied()
+                        .filter(|dep| visited.insert(*dep)),
+                );
+            }
+        }
+    }
+    Ok(impacted)
+}
+
+fn workspace_label(label: &str) -> bool {
+    main_label(label).is_some_and(|label| !label.starts_with("//external:"))
 }
 
 /// Compare one standalone hash pair and retain the native paths and MODULE obligations.
@@ -388,6 +466,60 @@ mod tests {
         );
         assert!(changed_modules(&graph("0.50.1"), &graph("0.50.1")).is_empty());
         assert!(changed_modules("invalid", &graph("0.50.1")).is_empty());
+    }
+
+    #[test]
+    fn offline_shadow_uses_both_snapshots_and_fails_closed() {
+        let snapshot = |version: &str, names: &[&str]| HashFileData {
+            module_graph_json: Some(
+                serde_json::json!({
+                    "key": "<root>", "name": "root", "version": "", "apparentName": "root",
+                    "root": true, "indirectDependencies": [], "cycles": [],
+                    "dependencies": [{"key": format!("dep@{version}"), "name": "dep",
+                        "version": version, "apparentName": "dep", "dependencies": []}]
+                })
+                .to_string(),
+            ),
+            hashes: names
+                .iter()
+                .map(|target| (target.to_string(), hash("Rule", "same")))
+                .collect(),
+            ..Default::default()
+        };
+        let locator = "@@dep+//:input";
+        let before = snapshot(
+            "1.0.0",
+            &[
+                locator,
+                "//:old_reader",
+                "//:new_reader",
+                "//:unrelated",
+                "//:removed",
+            ],
+        );
+        let after = snapshot(
+            "2.0.0",
+            &[locator, "//:old_reader", "//:new_reader", "//:unrelated"],
+        );
+        let mut old: BTreeMap<String, Vec<String>> =
+            before.hashes.keys().map(|k| (k.clone(), vec![])).collect();
+        let mut new: BTreeMap<String, Vec<String>> =
+            after.hashes.keys().map(|k| (k.clone(), vec![])).collect();
+        old.insert("//:old_reader".into(), vec![locator.into()]);
+        old.insert("//:removed".into(), vec![locator.into()]);
+        new.insert("//:new_reader".into(), vec![locator.into()]);
+        let impacted = shadow_impacted_with_module_edges(&before, &after, &old, &new).unwrap();
+        assert_eq!(
+            impacted,
+            BTreeSet::from(["//:old_reader".into(), "//:new_reader".into()])
+        );
+
+        new.remove("//:new_reader");
+        let err = shadow_impacted_with_module_edges(&before, &after, &old, &new).unwrap_err();
+        assert!(err.to_string().contains("edge roster"));
+        new.insert("//:new_reader".into(), vec!["//:absent".into()]);
+        let err = shadow_impacted_with_module_edges(&before, &after, &old, &new).unwrap_err();
+        assert!(err.to_string().contains("no endpoint"));
     }
 
     #[test]

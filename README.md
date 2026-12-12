@@ -267,6 +267,47 @@ bazel-diff get-impacted-targets --startingHashes main_hashes.json --finalHashes 
 
 The [query service](#query-service) runs the same derivation server-side behind a cache.
 
+## Offline Bzlmod module impact (shadow mode)
+
+On a module version change, the normal comparator can run an additional live Bazel `rdeps` query
+against the workspace. For shadow comparisons, capture `--depEdgesFile` alongside the hashes at
+**both** revisions and pass the two captures to `get-impacted-targets`. This reuses the captured
+reverse dependencies rather than opening Bazel. The usual comparator is unchanged without the
+shadow flags.
+
+Use complete unconfigured Bzlmod captures with the same hashing flags at each revision. Store
+`capture.json` next to each edge file. Its `profile` identifies those settings, `revision` identifies
+the captured checkout, and `hashes_sha256` and `edges_sha256` bind the pair. For example, on Linux:
+
+```bash
+capture() (
+  set -eu
+  workspace=$1
+  out=$2  # an absolute path outside the workspace
+  mkdir -p "$out"
+  revision=$(git -C "$workspace" rev-parse HEAD)
+  bazel-diff generate-hashes -w "$workspace" --depEdgesFile "$out/edges.json" "$out/hashes.json"
+  hashes=$(sha256sum "$out/hashes.json" | cut -d' ' -f1)
+  edges=$(sha256sum "$out/edges.json" | cut -d' ' -f1)
+  printf '{"profile":"full-unconfigured-bzlmod-v1","revision":"%s","hashes_sha256":"%s","edges_sha256":"%s"}\n' \
+    "$revision" "$hashes" "$edges" > "$out/capture.json"
+)
+
+capture "$base_workspace" "$output_dir/base"
+capture "$head_workspace" "$output_dir/head"
+bazel-diff get-impacted-targets \
+  --startingHashes "$output_dir/base/hashes.json" --finalHashes "$output_dir/head/hashes.json" \
+  --shadowStartingEdges "$output_dir/base/edges.json" --shadowFinalEdges "$output_dir/head/edges.json" \
+  -o "$output_dir/shadow-labels.txt"
+```
+
+This emits workspace labels for comparison, not an authoritative build selection. Compare against
+a successful live query and the resulting CI job lists before making scheduling changes. The replay
+uses the graphs as captured; it cannot establish platform or implicit toolchain coverage that those
+graphs did not record. It refuses mismatched artifacts, differing profiles, unsupported graph modes,
+or missing edges/endpoints and returns a nonzero exit instead of a partial result. Consume output
+only on success. The shadow flags cannot be combined with `--depEdgesFile` for distance reporting.
+
 ## Build Graph Distance Metrics
 
 `bazel-diff` can optionally compute build graph distance metrics between two revisions. This is

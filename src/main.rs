@@ -8,10 +8,14 @@ use bazel_diff::model::{
     dep_edges_from_slice, filter_and_sort_labels, hash_file_distances, ConfiguredRoots,
     HashFileData,
 };
-use bazel_diff::module_graph::{bzlmod_enabled_for, impact_graph, impacted_with_module_changes};
+use bazel_diff::module_graph::{
+    bzlmod_enabled_for, impact_graph, impacted_with_module_changes,
+    shadow_impacted_with_module_edges,
+};
 use bazel_diff::partial::{self, Classification, Glob};
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
@@ -295,6 +299,22 @@ struct GetImpactedTargetsArgs {
 
     #[arg(short = 'd', long = "depEdgesFile")]
     dep_edges_file: Option<PathBuf>,
+
+    /// Shadow-only baseline edge file, with capture.json beside it.
+    #[arg(
+        long = "shadowStartingEdges",
+        requires = "shadow_final_edges",
+        conflicts_with = "dep_edges_file"
+    )]
+    shadow_starting_edges: Option<PathBuf>,
+
+    /// Shadow-only head edge file, with capture.json beside it. Skips live Bazel.
+    #[arg(
+        long = "shadowFinalEdges",
+        requires = "shadow_starting_edges",
+        conflicts_with = "dep_edges_file"
+    )]
+    shadow_final_edges: Option<PathBuf>,
 
     /// Include the native changed graph and origins for downstream path policies.
     #[arg(long = "reportImpactGraph", requires = "dep_edges_file")]
@@ -1112,7 +1132,65 @@ fn get_bazel_options(args: &GetImpactedTargetsArgs, verbose: bool) -> BazelOptio
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct ShadowCapture {
+    profile: String,
+    revision: String,
+    hashes_sha256: String,
+    edges_sha256: String,
+}
+
+fn load_shadow_pair(
+    hashes: &Path,
+    edges: &Path,
+) -> Result<(HashFileData, BTreeMap<String, Vec<String>>, ShadowCapture)> {
+    let manifest_path = edges.with_file_name("capture.json");
+    let manifest: ShadowCapture = serde_json::from_slice(
+        &fs::read(&manifest_path).with_context(|| format!("read {}", manifest_path.display()))?,
+    )?;
+    let hashes_data = fs::read(hashes)?;
+    let edges_data = fs::read(edges)?;
+    anyhow::ensure!(
+        !manifest.profile.is_empty() && !manifest.revision.is_empty(),
+        "module shadow capture is missing its profile or revision"
+    );
+    anyhow::ensure!(
+        hex::encode(Sha256::digest(&hashes_data)) == manifest.hashes_sha256
+            && hex::encode(Sha256::digest(&edges_data)) == manifest.edges_sha256,
+        "module shadow hash and edge files are not a matched capture"
+    );
+    Ok((
+        HashFileData::from_slice(&hashes_data)?,
+        dep_edges_from_slice(&edges_data)?,
+        manifest,
+    ))
+}
+
 fn run_get_impacted(args: &GetImpactedTargetsArgs, verbose: bool) -> Result<()> {
+    if let (Some(start), Some(end)) = (&args.shadow_starting_edges, &args.shadow_final_edges) {
+        let (from, before, from_capture) = load_shadow_pair(&args.starting_hashes, start)?;
+        let (to, after, to_capture) = load_shadow_pair(&args.final_hashes, end)?;
+        ensure_same_mode(&from, &to)?;
+        anyhow::ensure!(
+            from_capture.profile == to_capture.profile,
+            "module shadow hash profiles differ"
+        );
+        let impacted = shadow_impacted_with_module_edges(&from, &to, &before, &after)?;
+        let target_types = (!args.target_type.is_empty())
+            .then(|| args.target_type.iter().cloned().collect::<HashSet<_>>());
+        let output = filter_and_sort_labels(
+            impacted,
+            &from.hashes,
+            &to.hashes,
+            target_types.as_ref(),
+            true,
+        )?
+        .into_iter()
+        .map(|label| format!("{label}\n"))
+        .collect::<String>();
+        eprintln!("[Info] offline module edge shadow; not an authoritative CI result");
+        return write_impacted_output(args.output.as_deref(), &output);
+    }
     let from = HashFileData::read(&args.starting_hashes)?;
     let to = HashFileData::read(&args.final_hashes)?;
     ensure_same_mode(&from, &to)?;
@@ -1181,13 +1259,18 @@ fn run_get_impacted(args: &GetImpactedTargetsArgs, verbose: bool) -> Result<()> 
             acc
         })
     };
-    match &args.output {
-        Some(path) => fs::write(path, output)?,
-        None => print!("{output}"),
-    }
+    write_impacted_output(args.output.as_deref(), &output)?;
     // The process exits next: freeing two hash files and the dependency edges entry by entry would
     // only cost CPU.
     std::mem::forget((from, to, dep_edges));
+    Ok(())
+}
+
+fn write_impacted_output(path: Option<&Path>, output: &str) -> Result<()> {
+    match path {
+        Some(path) => fs::write(path, output)?,
+        None => print!("{output}"),
+    }
     Ok(())
 }
 
@@ -2648,6 +2731,8 @@ mod tests {
         .unwrap();
         let base_args = || GetImpactedTargetsArgs {
             toolchain_candidates_file: None,
+            shadow_starting_edges: None,
+            shadow_final_edges: None,
             starting_hashes: from_path.clone(),
             final_hashes: to_path.clone(),
             dep_edges_file: None,
@@ -3161,6 +3246,34 @@ mod tests {
     }
 
     #[test]
+    fn offline_shadow_rejects_mismatched_captures() {
+        let dir = tempfile::tempdir().unwrap();
+        let hash_file = dir.path().join("hashes.json");
+        let edges_file = dir.path().join("edges.json");
+        let hashes = br#"{"hashes":{}}"#;
+        let edges = b"{}";
+        fs::write(&hash_file, hashes).unwrap();
+        fs::write(&edges_file, edges).unwrap();
+        fs::write(
+            dir.path().join("capture.json"),
+            serde_json::json!({
+                "profile": "unconfigured-test",
+                "revision": "test-revision",
+                "hashes_sha256": hex::encode(Sha256::digest(hashes)),
+                "edges_sha256": hex::encode(Sha256::digest(edges)),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(load_shadow_pair(&hash_file, &edges_file).is_ok());
+        fs::write(&edges_file, b"{} ").unwrap();
+        assert!(load_shadow_pair(&hash_file, &edges_file)
+            .unwrap_err()
+            .to_string()
+            .contains("not a matched capture"));
+    }
+
+    #[test]
     fn impacted_and_explain_refuse_mixed_modes() {
         let dir = tempfile::tempdir().unwrap();
         let explain = explain_args(dir.path(), &[]);
@@ -3175,6 +3288,8 @@ mod tests {
         let error = run_get_impacted(
             &GetImpactedTargetsArgs {
                 toolchain_candidates_file: None,
+                shadow_starting_edges: None,
+                shadow_final_edges: None,
                 starting_hashes: from.clone(),
                 final_hashes: to.clone(),
                 dep_edges_file: Some(deps.clone()),

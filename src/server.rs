@@ -2821,6 +2821,7 @@ mod tests {
                     keep_going: false,
                     fine_grained_external_repos: BTreeSet::new(),
                     label_only_module_extensions: BTreeSet::new(),
+                    fetch_only_module_extensions: BTreeSet::new(),
                     isolated_dependency_root: None,
                     follow_alias_inputs: true,
                     exclude_external_targets: false,
@@ -3390,6 +3391,14 @@ mod tests {
             .label_only_module_extensions
             .insert("@rules_rs//rs:extensions.bzl%crate".to_owned());
         assert_ne!(configuration_fingerprint(&label_only), base_fingerprint);
+
+        let mut fetch_only = base.clone();
+        fetch_only
+            .hash_options
+            .bazel
+            .fetch_only_module_extensions
+            .insert("@rules_python//python/extensions:pip.bzl%pip".to_owned());
+        assert_ne!(configuration_fingerprint(&fetch_only), base_fingerprint);
 
         let mut always_affected = base;
         always_affected

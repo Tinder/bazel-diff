@@ -1,0 +1,34 @@
+module(name = "fetch_file_mapping_backedge")
+
+bazel_dep(name = "dep_rules")
+local_path_override(
+    module_name = "dep_rules",
+    path = "dep_rules",
+)
+
+pip = use_extension("@dep_rules//:extension.bzl", "pip")
+pip.hub(
+    name = "app_hub",
+    lock = "//:app.lock",
+)
+pip.hub(
+    name = "other_hub",
+    lock = "//:other.lock",
+)
+pip.hub(
+    name = "tools_hub",
+    lock = "//:other.lock",
+)
+use_repo(pip, "app_hub", "other_hub")
+
+bridge = use_repo_rule("//:bridge.bzl", "bridge")
+
+bridge(
+    name = "workspace_bridge",
+    target = "//:app",
+)
+
+override_repo(
+    pip,
+    tools_hub = "workspace_bridge",
+)

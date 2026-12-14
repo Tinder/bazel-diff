@@ -285,6 +285,63 @@ fn repository_attribute_naming_main_target_propagates() {
     }
 }
 
+/// A lock file used while fetching a repository must not create runtime mapping
+/// back-edges through an unrelated root forwarding repository and the rule owner.
+#[test]
+fn repository_fetch_file_does_not_invalidate_unrelated_mapping_consumers() {
+    let first = copy_workspace("fetch_file_mapping_backedge");
+    let second = copy_workspace("fetch_file_mapping_backedge");
+    fs::write(second.path().join("app.lock"), "changed\n").unwrap();
+    let args = [
+        "--excludeExternalTargets",
+        "--includeTargetType",
+        "--fineGrainedHashExternalRepos=@app_hub,@other_hub,@workspace_bridge",
+        "--followAliasesOutOfFineGrainedRepos=false",
+        "--labelOnlyModuleExtensions=@dep_rules//:extension.bzl%pip",
+        "--fetchOnlyModuleExtensions=@dep_rules//:extension.bzl%pip",
+    ];
+    let impacted = diff_workspaces(first.path(), second.path(), &args);
+    for target in ["//:app", "//:via_bridge"] {
+        assert!(contains_main(&impacted, target), "{target}: {impacted:?}");
+    }
+    for target in ["//:other", "//:owner_only"] {
+        assert!(!contains_main(&impacted, target), "{target}: {impacted:?}");
+    }
+}
+
+/// Forwarding an actual source-file target must remain visible as well.
+#[test]
+fn repository_attribute_naming_main_source_file_propagates() {
+    let first = copy_workspace("main_repo_back_edge_through_rules");
+    let second = copy_workspace("main_repo_back_edge_through_rules");
+    for root in [first.path(), second.path()] {
+        edit(&root.join("MODULE.bazel"), |text| {
+            text.replace(
+                "checker = \"//checker\"",
+                "checker = \"//checker:checker.txt\"",
+            )
+        });
+    }
+    fs::write(second.path().join("checker/checker.txt"), "after\n").unwrap();
+    for args in [
+        &[][..],
+        &["--excludeExternalTargets"][..],
+        &["--labelOnlyModuleExtensions", "@rules_x//:sdk.bzl%sdk"][..],
+    ] {
+        let impacted = diff_workspaces(first.path(), second.path(), args);
+        for target in ["//:direct", "//:via_tool"] {
+            assert!(
+                contains_main(&impacted, target),
+                "{target} {args:?}: {impacted:?}"
+            );
+        }
+        assert!(
+            !contains_main(&impacted, "//:control"),
+            "{args:?}: {impacted:?}"
+        );
+    }
+}
+
 /// The edges toward the main-repository target replace none of the existing coupling: a change
 /// to the `tool` module still reaches its user, and an unrelated target stays unaffected.
 #[test]

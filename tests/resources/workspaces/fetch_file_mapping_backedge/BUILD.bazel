@@ -1,0 +1,28 @@
+load("@dep_rules//:defs.bzl", "sample_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "app.lock",
+    "other.lock",
+])
+
+sample_library(
+    name = "app",
+    srcs = ["@app_hub//:pkg"],
+)
+
+sample_library(
+    name = "other",
+    srcs = ["@other_hub//:pkg"],
+)
+
+sample_library(
+    name = "owner_only",
+    srcs = ["control.txt"],
+)
+
+filegroup(
+    name = "via_bridge",
+    srcs = ["@workspace_bridge//:pkg"],
+)

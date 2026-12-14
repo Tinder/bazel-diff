@@ -1,0 +1,7 @@
+exports_files(["tools.lock"])
+
+filegroup(
+    name = "owner_tool",
+    srcs = ["owner.txt"],
+    visibility = ["//visibility:public"],
+)

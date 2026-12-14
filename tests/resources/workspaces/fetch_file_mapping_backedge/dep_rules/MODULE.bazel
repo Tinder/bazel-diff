@@ -1,0 +1,8 @@
+module(name = "dep_rules")
+
+pip = use_extension("//:extension.bzl", "pip")
+pip.hub(
+    name = "publish_hub",
+    lock = "//:tools.lock",
+)
+use_repo(pip, "publish_hub")

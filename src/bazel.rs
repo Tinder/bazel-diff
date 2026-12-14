@@ -64,6 +64,9 @@ pub struct BazelOptions {
     /// labels: no target resolves a toolchain from one of them. The module that owns such an
     /// extension then does not stand in for its repositories (see `lower_repositories`).
     pub label_only_module_extensions: BTreeSet<String>,
+    /// Extensions whose generated repositories have no runtime path back into the workspace.
+    /// Fetch-time workspace file inputs remain hashed in their repository definitions.
+    pub fetch_only_module_extensions: BTreeSet<String>,
     /// A root-isolated extension import whose external consumers are discoverable through
     /// ordinary target inputs and BUILD loads.
     pub isolated_dependency_root: Option<String>,
@@ -2243,6 +2246,12 @@ impl BazelOptions {
             definitions: Some(RepositoryDefinitions {
                 repositories,
                 module_edges,
+                fetch_only: Self::extension_prefixes(
+                    &self.fetch_only_module_extensions,
+                    "fetchOnlyModuleExtensions",
+                    &canonical_to_apparent,
+                    &extension_repos.generated,
+                ),
                 extensions: extension_repos,
                 label_only,
             }),
@@ -2265,20 +2274,32 @@ impl BazelOptions {
         canonical_to_apparent: &BTreeMap<String, Vec<String>>,
         generated: &BTreeSet<String>,
     ) -> BTreeSet<String> {
+        Self::extension_prefixes(
+            &self.label_only_module_extensions,
+            "labelOnlyModuleExtensions",
+            canonical_to_apparent,
+            generated,
+        )
+    }
+
+    fn extension_prefixes(
+        ids: &BTreeSet<String>,
+        option: &str,
+        canonical_to_apparent: &BTreeMap<String, Vec<String>>,
+        generated: &BTreeSet<String>,
+    ) -> BTreeSet<String> {
         let prefixes_in_use = generated
             .iter()
             .filter_map(|repo| extension_usage_prefix(repo))
             .collect::<BTreeSet<_>>();
         let mut prefixes = BTreeSet::new();
-        for id in &self.label_only_module_extensions {
+        for id in ids {
             let parsed = id.rsplit_once('%').and_then(|(file, name)| {
                 let (repo, _) = file.split_once("//")?;
                 Some((repo, name))
             });
             let Some((repo, name)) = parsed.filter(|(_, name)| !name.is_empty()) else {
-                eprintln!(
-                    "[Warn] --labelOnlyModuleExtensions: {id} is not of the form @module//path.bzl%extension"
-                );
+                eprintln!("[Warn] --{option}: {id} is not of the form @module//path.bzl%extension");
                 continue;
             };
             let canonical = if let Some(canonical) = repo.strip_prefix("@@") {
@@ -2295,7 +2316,7 @@ impl BazelOptions {
                 .filter(|prefix| prefixes_in_use.contains(prefix.as_str()))
             else {
                 eprintln!(
-                    "[Warn] --labelOnlyModuleExtensions: {id} generates no repository the root module can see"
+                    "[Warn] --{option}: {id} generates no repository the root module can see"
                 );
                 continue;
             };
@@ -2306,7 +2327,7 @@ impl BazelOptions {
             });
             if disambiguated {
                 eprintln!(
-                    "[Warn] --labelOnlyModuleExtensions: {id} shares its name with another extension of its module, so its repositories cannot be told apart"
+                    "[Warn] --{option}: {id} shares its name with another extension of its module, so its repositories cannot be told apart"
                 );
                 continue;
             }
@@ -4417,6 +4438,7 @@ struct BzlmodRepos {
 
 /// Keep module definitions separate from ordinary rule inputs until their missing edges are known.
 struct RepositoryDefinitions {
+    fetch_only: BTreeSet<String>,
     repositories: Vec<Repository>,
     module_edges: BTreeMap<String, BTreeSet<String>>,
     extensions: ExtensionRepositories,
@@ -4442,6 +4464,7 @@ impl RepositoryDefinitions {
                 main_targets: MainTargetEdges {
                     mappings: Some(&self.extensions.answered_mappings),
                     nodes: main_nodes,
+                    fetch_only: Some(&self.fetch_only),
                 },
             },
             (!bazel.use_cquery).then_some(&self.extensions.imported),
@@ -4612,10 +4635,21 @@ fn materialize_repository_inputs(
 /// repositories' definitions name (see `main_target_edges`).
 #[derive(Clone, Copy, Default)]
 struct MainTargetEdges<'a> {
+    /// Provenance assertion: these generated repositories cannot forward runtime workspace inputs.
+    fetch_only: Option<&'a BTreeSet<String>>,
     /// Repository mappings by canonical name; an extension's under its representative.
     mappings: Option<&'a BTreeMap<String, RepoMapping>>,
     /// Main-repository targets of the query, as `//package:name`.
     nodes: Option<&'a HashSet<String>>,
+}
+
+impl MainTargetEdges<'_> {
+    fn is_fetch_only(self, canonical: &str) -> bool {
+        extension_usage_prefix(canonical).is_some_and(|usage| {
+            self.fetch_only
+                .is_some_and(|extensions| extensions.contains(usage))
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -4719,6 +4753,9 @@ fn main_target_edges(
         let Some(canonical) = repository.canonical_name.as_deref() else {
             continue;
         };
+        if main.is_fetch_only(canonical) {
+            continue;
+        }
         let labels = attribute_main_repo_labels(&repository.attribute)
             .filter_map(main_target_key)
             .filter(|label| main.nodes.is_none_or(|nodes| nodes.contains(label)))
@@ -4750,6 +4787,12 @@ fn main_target_edges(
     let mut group_of = HashMap::<*const RepoMapping, usize>::new();
     let mut groups = Vec::<(Vec<&str>, Vec<&str>)>::new();
     for &canonical in &known {
+        // A mapping says a label can be resolved, not that it is used. Fetch-only
+        // generators already hash their workspace files; they cannot forward a
+        // workspace library or tool at runtime. Unknown generators keep the fallback.
+        if main.is_fetch_only(canonical) {
+            continue;
+        }
         let Some(mapping) = mappings.get(canonical).or_else(|| {
             extension_usage_prefix(canonical)
                 .and_then(|prefix| extension_mappings.get(prefix).copied())
@@ -7373,6 +7416,7 @@ mod tests {
             MainTargetEdges {
                 mappings: Some(&mappings),
                 nodes: Some(&nodes),
+                ..MainTargetEdges::default()
             },
         );
         assert_eq!(
@@ -7449,6 +7493,7 @@ mod tests {
             MainTargetEdges {
                 mappings: Some(&mappings),
                 nodes: Some(&nodes),
+                ..MainTargetEdges::default()
             },
         );
         let expected = [(hub, a), (b, a), ("tool+", hub)]
@@ -7456,6 +7501,57 @@ mod tests {
             .map(|(from, to)| (from.to_owned(), BTreeSet::from([to.to_owned()])))
             .collect::<BTreeMap<_, _>>();
         assert_eq!(repositories, expected);
+    }
+
+    #[test]
+    fn fetch_only_mappings_preserve_unknown_runtime_forwarders() {
+        let hub = "rules_python++pip+publish";
+        let bridge = "workspace_bridge";
+        let repository = |canonical: &str, input: Option<&str>| Repository {
+            canonical_name: Some(canonical.to_owned()),
+            attribute: input
+                .into_iter()
+                .map(|value| Attribute {
+                    name: "input".into(),
+                    r#type: attribute::Discriminator::Label,
+                    string_value: Some(value.to_owned()),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let repositories = [
+            repository(hub, Some("@@//:lock.txt")),
+            repository(bridge, Some("@@//:library")),
+            repository("rules_python+", None),
+            repository("unknown+", None),
+        ];
+        let mapping = |apparent: &str, canonical: &str| {
+            BTreeMap::from([(apparent.to_owned(), canonical.to_owned())])
+        };
+        let mappings = BTreeMap::from([
+            (hub.to_owned(), mapping("bridge", bridge)),
+            ("rules_python+".to_owned(), mapping("publish", hub)),
+            ("unknown+".to_owned(), mapping("bridge", bridge)),
+        ]);
+        let nodes = HashSet::from(["//:lock.txt".into(), "//:library".into()]);
+        let fetch_only = BTreeSet::from(["rules_python++pip".into()]);
+        let (targets, edges) = main_target_edges(
+            &repositories,
+            MainTargetEdges {
+                mappings: Some(&mappings),
+                nodes: Some(&nodes),
+                fetch_only: Some(&fetch_only),
+            },
+        );
+        assert_eq!(
+            targets,
+            BTreeMap::from([(bridge.to_owned(), BTreeSet::from(["//:library".into()])),])
+        );
+        assert_eq!(
+            edges,
+            BTreeMap::from([("unknown+".to_owned(), BTreeSet::from([bridge.to_owned()])),])
+        );
     }
 
     #[test]
@@ -7738,6 +7834,7 @@ mod tests {
             keep_going: false,
             fine_grained_external_repos: BTreeSet::new(),
             label_only_module_extensions: BTreeSet::new(),
+            fetch_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
             exclude_external_targets: false,
@@ -8712,6 +8809,7 @@ mod tests {
             keep_going: false,
             fine_grained_external_repos: BTreeSet::new(),
             label_only_module_extensions: BTreeSet::new(),
+            fetch_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
             exclude_external_targets: false,
@@ -8743,6 +8841,7 @@ mod tests {
             keep_going: false,
             fine_grained_external_repos: BTreeSet::from(["@repo".to_owned()]),
             label_only_module_extensions: BTreeSet::new(),
+            fetch_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
             exclude_external_targets: false,
@@ -8793,6 +8892,7 @@ mod tests {
             keep_going: false,
             fine_grained_external_repos: BTreeSet::from(["@repo".to_owned()]),
             label_only_module_extensions: BTreeSet::new(),
+            fetch_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
             exclude_external_targets: true,
@@ -8882,6 +8982,7 @@ mod tests {
             keep_going: false,
             fine_grained_external_repos: BTreeSet::new(),
             label_only_module_extensions: BTreeSet::new(),
+            fetch_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
             exclude_external_targets: false,
@@ -9345,6 +9446,7 @@ exit 1
             keep_going: false,
             fine_grained_external_repos: BTreeSet::new(),
             label_only_module_extensions: BTreeSet::new(),
+            fetch_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
             exclude_external_targets: true,
@@ -9554,6 +9656,7 @@ exit 1
             keep_going: false,
             fine_grained_external_repos: BTreeSet::new(),
             label_only_module_extensions: BTreeSet::new(),
+            fetch_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
             exclude_external_targets: true,
@@ -9606,6 +9709,7 @@ exit 1
             keep_going: false,
             fine_grained_external_repos: BTreeSet::new(),
             label_only_module_extensions: BTreeSet::new(),
+            fetch_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
             exclude_external_targets: true,
@@ -10675,6 +10779,7 @@ exit 1
             keep_going: false,
             fine_grained_external_repos: BTreeSet::new(),
             label_only_module_extensions: BTreeSet::new(),
+            fetch_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
             exclude_external_targets: true,
@@ -10896,6 +11001,7 @@ exit 1
             keep_going: false,
             fine_grained_external_repos: BTreeSet::new(),
             label_only_module_extensions: BTreeSet::new(),
+            fetch_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
             exclude_external_targets: true,
@@ -10999,6 +11105,7 @@ exit 1
             keep_going: false,
             fine_grained_external_repos: BTreeSet::new(),
             label_only_module_extensions: BTreeSet::new(),
+            fetch_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
             exclude_external_targets: false,
@@ -11071,6 +11178,7 @@ exit 1
             keep_going: false,
             fine_grained_external_repos: BTreeSet::new(),
             label_only_module_extensions: BTreeSet::new(),
+            fetch_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
             exclude_external_targets: true,
@@ -11130,6 +11238,7 @@ exit 1
             keep_going: false,
             fine_grained_external_repos: BTreeSet::new(),
             label_only_module_extensions: BTreeSet::new(),
+            fetch_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
             exclude_external_targets: true,

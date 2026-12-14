@@ -1,0 +1,17 @@
+load(":defs.bzl", "demo_toolchain")
+
+toolchain_type(
+    name = "toolchain_type",
+    visibility = ["//visibility:public"],
+)
+
+demo_toolchain(
+    name = "demo_toolchain_impl",
+    data = "@tool_data//:version.txt",
+)
+
+toolchain(
+    name = "demo_toolchain",
+    toolchain = ":demo_toolchain_impl",
+    toolchain_type = ":toolchain_type",
+)

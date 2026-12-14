@@ -1483,6 +1483,60 @@ fn fine_aliases_preserve_partial_rebuilds() {
     assert!(read_lines(&selected).contains("//:consumer"));
 }
 
+// `//app:bin` reaches `@tool_data` only through toolchain resolution. A full
+// `--partialGraph` generation must select it whenever the default mode does.
+#[test]
+fn partial_graph_selects_toolchain_readers_of_fine_grained_repos() {
+    if !supports_mod_show_repo() {
+        return;
+    }
+    let workspace = copy_workspace("partial_graph_toolchain_reader");
+    let root = workspace.path();
+    init_git(root);
+    let out = tempfile::tempdir().unwrap();
+    let fine = "--fineGrainedHashExternalRepos=@tool_data";
+    let modes: [(&str, &[&str]); 2] =
+        [("default", &[fine]), ("partial", &[fine, "--partialGraph"])];
+    let hash_revision = |revision: &str| {
+        for (mode, options) in modes {
+            let hashes = out.path().join(format!("{revision}.{mode}.json"));
+            let result = generate(root, &hashes, options);
+            assert!(
+                result.status.success(),
+                "{revision} {mode}: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+    };
+    assert_product(root, "//app:bin", "app/bin.txt", "tool version 1");
+    hash_revision("base");
+    edit(&root.join("MODULE.bazel"), |module| {
+        module.replace(r#"version = "1""#, r#"version = "2""#)
+    });
+    commit(root, "bump the tool version");
+    assert_product(root, "//app:bin", "app/bin.txt", "tool version 2");
+    hash_revision("bumped");
+    let selected = |mode: &str| {
+        let result = out.path().join(format!("{mode}.txt"));
+        let output = impacted(
+            root,
+            &out.path().join(format!("base.{mode}.json")),
+            &out.path().join(format!("bumped.{mode}.json")),
+            &result,
+            &[],
+        );
+        assert!(
+            output.status.success(),
+            "{mode}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        read_lines(&result)
+    };
+    let default = selected("default");
+    assert!(default.contains("//app:bin"), "{default:?}");
+    assert_eq!(selected("partial"), default);
+}
+
 #[test]
 fn fine_aliases_honor_query_failure_mode() {
     if !supports_mod_show_repo() {

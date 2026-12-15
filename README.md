@@ -900,6 +900,8 @@ Options:
           
       --labelOnlyModuleExtensions <LABEL_ONLY_MODULE_EXTENSIONS>
           Module extensions (`@rules_rs//rs:extensions.bzl%crate`) whose repositories are used only through labels, never by resolving a toolchain from one of them. The module that owns such an extension then does not stand in for its repositories, so a lockfile bump impacts only the targets that depend on the bumped repository
+      --fetchOnlyModuleExtensions <FETCH_ONLY_MODULE_EXTENSIONS>
+          Assert that these extensions' generated repositories have no runtime dependency back into the workspace. Fetch-time workspace inputs remain hashed. Never use for generators that forward workspace libraries or tools, such as `rules_go`'s nogo extension. An incorrect assertion can omit impacted targets; disabled by default
       --isolatedDependencyRoot <ISOLATED_DEPENDENCY_ROOT>
           Assert that consumers outside this root-isolated usage reach it through ordinary target inputs or BUILD loads. The named root import must cover every generated repository. Keep the whole usage on each such consumer
       --followAliasesOutOfFineGrainedRepos[=<FOLLOW_ALIASES_OUT_OF_FINE_GRAINED_REPOS>]
@@ -1072,6 +1074,8 @@ Options:
           
       --labelOnlyModuleExtensions <LABEL_ONLY_MODULE_EXTENSIONS>
           Module extensions (`@rules_rs//rs:extensions.bzl%crate`) whose repositories are used only through labels, never by resolving a toolchain from one of them. The module that owns such an extension then does not stand in for its repositories, so a lockfile bump impacts only the targets that depend on the bumped repository
+      --fetchOnlyModuleExtensions <FETCH_ONLY_MODULE_EXTENSIONS>
+          Assert that these extensions' generated repositories have no runtime dependency back into the workspace. Fetch-time workspace inputs remain hashed. Never use for generators that forward workspace libraries or tools, such as `rules_go`'s nogo extension. An incorrect assertion can omit impacted targets; disabled by default
       --isolatedDependencyRoot <ISOLATED_DEPENDENCY_ROOT>
           Assert that consumers outside this root-isolated usage reach it through ordinary target inputs or BUILD loads. The named root import must cover every generated repository. Keep the whole usage on each such consumer
       --followAliasesOutOfFineGrainedRepos[=<FOLLOW_ALIASES_OUT_OF_FINE_GRAINED_REPOS>]
@@ -1192,6 +1196,8 @@ Options:
           
       --labelOnlyModuleExtensions <LABEL_ONLY_MODULE_EXTENSIONS>
           Module extensions (`@rules_rs//rs:extensions.bzl%crate`) whose repositories are used only through labels, never by resolving a toolchain from one of them. The module that owns such an extension then does not stand in for its repositories, so a lockfile bump impacts only the targets that depend on the bumped repository
+      --fetchOnlyModuleExtensions <FETCH_ONLY_MODULE_EXTENSIONS>
+          Assert that these extensions' generated repositories have no runtime dependency back into the workspace. Fetch-time workspace inputs remain hashed. Never use for generators that forward workspace libraries or tools, such as `rules_go`'s nogo extension. An incorrect assertion can omit impacted targets; disabled by default
       --isolatedDependencyRoot <ISOLATED_DEPENDENCY_ROOT>
           Assert that consumers outside this root-isolated usage reach it through ordinary target inputs or BUILD loads. The named root import must cover every generated repository. Keep the whole usage on each such consumer
       --followAliasesOutOfFineGrainedRepos[=<FOLLOW_ALIASES_OUT_OF_FINE_GRAINED_REPOS>]
@@ -1344,6 +1350,9 @@ A few inputs are normalized or extended on the way in:
   through other repositories (for example `rules_go`'s nogo generator). Unknown or ambiguous
   extension names retain conservative tracking. This option does not imply label-only
   toolchain behavior; use `--labelOnlyModuleExtensions` separately when appropriate.
+  This assertion is not automatically verified: an incorrect assertion can omit impacted
+  targets. It is disabled by default; ordinary target dependencies and workspace file-content
+  hashes remain tracked when it is enabled.
   An attribute that names a workspace path absolutely (a crate or Go module built from a directory
   in the workspace, a `file://%workspace%` registry URL) is hashed relative to the workspace, so
   identical checkouts at different paths hash the same.

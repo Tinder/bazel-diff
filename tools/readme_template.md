@@ -896,6 +896,18 @@ A few inputs are normalized or extended on the way in:
   (package patterns such as `//pkg:__subpackages__` do not), and other mapping entries add no
   edge. A label a repository rule writes without receiving it as a whole attribute value is not
   seen.
+  `--fetchOnlyModuleExtensions=@rules_python//python/extensions:pip.bzl%pip` is a
+  separate assertion that the extension's generated repositories have no runtime path back
+  into the workspace. Their workspace file inputs are still hashed by content, but their
+  repository mappings no longer imply runtime back-edges. This avoids coupling unrelated
+  pip hubs through a shared extension mapping and an overridden forwarding repository.
+  Do not use it for an extension that forwards workspace libraries or tools, directly or
+  through other repositories (for example `rules_go`'s nogo generator). Unknown or ambiguous
+  extension names retain conservative tracking. This option does not imply label-only
+  toolchain behavior; use `--labelOnlyModuleExtensions` separately when appropriate.
+  This assertion is not automatically verified: an incorrect assertion can omit impacted
+  targets. It is disabled by default; ordinary target dependencies and workspace file-content
+  hashes remain tracked when it is enabled.
   An attribute that names a workspace path absolutely (a crate or Go module built from a directory
   in the workspace, a `file://%workspace%` registry URL) is hashed relative to the workspace, so
   identical checkouts at different paths hash the same.

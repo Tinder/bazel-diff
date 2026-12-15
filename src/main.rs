@@ -153,6 +153,7 @@ struct HashingArgs {
     /// Assert that these extensions' generated repositories have no runtime dependency back into
     /// the workspace. Fetch-time workspace inputs remain hashed. Never use for generators that
     /// forward workspace libraries or tools, such as `rules_go`'s nogo extension.
+    /// An incorrect assertion can omit impacted targets; disabled by default.
     #[arg(long = "fetchOnlyModuleExtensions", value_delimiter = ',')]
     fetch_only_module_extensions: Vec<String>,
 

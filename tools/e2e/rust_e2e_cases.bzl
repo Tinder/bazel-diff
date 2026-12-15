@@ -388,6 +388,22 @@ RUST_E2E_SUITES = [
                 "timeout": "moderate",
             },
             {
+                "name": "regressions::repository_fetch_only_keeps_generator_changes",
+                "timeout": "moderate",
+            },
+            {
+                "name": "regressions::repository_fetch_only_keeps_real_workspace_forwarders",
+                "timeout": "moderate",
+            },
+            {
+                "name": "regressions::repository_fetch_only_keeps_workspace_file_hashes",
+                "timeout": "moderate",
+            },
+            {
+                "name": "regressions::repository_fetch_only_requires_an_explicit_known_extension",
+                "timeout": "moderate",
+            },
+            {
                 "name": "regressions::repository_main_target_edges_keep_module_coupling",
                 "timeout": "moderate",
             },

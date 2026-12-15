@@ -1064,12 +1064,14 @@ impl BazelOptions {
         if !roots.is_empty() {
             let mut strict = self.clone();
             strict.keep_going = false;
-            // The closure must include dependencies the caller may hide.
+            // The closure must include dependencies the caller may hide. Only rule inputs are
+            // read, and flattening many concatenated selects can run Bazel out of memory.
             strict.command_options.extend([
                 "--nokeep_going".into(),
                 "--tool_deps".into(),
                 "--implicit_deps".into(),
                 "--proto:rule_inputs_and_outputs".into(),
+                "--noproto:flatten_selects".into(),
             ]);
             let roots = query_set(&roots)?;
             let closure = strict.query_with_filtered(

@@ -1320,8 +1320,8 @@ A few inputs are normalized or extended on the way in:
   leaves the other external source files unread: each hashes to the same constant and gets no
   entry of its own, though its consumers still hash it. A repository with no other entry keeps
   one such file, so module changes still find it.
-  An unloadable dev-only package in a fine-grained repository, and unused targets that
-  depend on it, do not prevent hashing healthy consumers. If a workspace target or a
+  Unloadable dev-only packages or missing targets in a fine-grained repository, and unused
+  targets that depend on them, do not prevent hashing healthy consumers. If a workspace target or a
   fully loaded repository reaches that broken dependency chain, strict generation still fails.
   A supplemental query failure stops strict generation. With `--keep_going`, generation reports
   the failure and uses the primary target graph.

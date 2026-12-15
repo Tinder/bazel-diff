@@ -2094,15 +2094,16 @@ impl BazelOptions {
             };
             targets.extend(members);
         }
+        let returned: HashSet<_> = targets.iter().filter_map(target_name).collect();
         let unhashed: BTreeSet<String> = targets
             .iter()
             .filter_map(|target| target.rule.as_option())
             .flat_map(|rule| rule.rule_input.iter())
             .filter(|input| {
                 label_repository_and_package(input).is_some_and(|(repository, package)| {
-                    partial
-                        .get(repository)
-                        .is_some_and(|loaded| !loaded.contains(package))
+                    partial.get(repository).is_some_and(|loaded| {
+                        !loaded.contains(package) || !returned.contains(input.as_str())
+                    })
                 })
             })
             .cloned()
@@ -2148,7 +2149,7 @@ impl BazelOptions {
             });
             if required {
                 return Err(original.context(format!(
-                    "fine-grained external repository inputs are in packages that failed to load: {}",
+                    "fine-grained external repository inputs could not be loaded: {}",
                     unhashed.into_iter().collect::<Vec<_>>().join(", ")
                 )));
             }
@@ -8926,6 +8927,16 @@ mod tests {
         let (result, _) = collect(&options, "@repo//examples:out", members);
         let error = format!("{:#}", result.unwrap_err());
         assert!(error.contains("@repo//docs:docs"), "{error}");
+
+        // A package can load while an unused rule's implicit input names a
+        // target that does not exist in another successfully loaded package.
+        let mut missing_target = rule_target("@repo//examples:missing_target");
+        missing_target.rule.as_option_mut().unwrap().rule_input = vec!["@repo//lib:missing".into()];
+        let members = vec![rule_target("@repo//lib:data"), missing_target];
+        let (result, _) = collect(&options, "@repo//lib:data", members.clone());
+        assert_eq!(result.unwrap().len(), 2);
+        let (result, _) = collect(&options, "@repo//examples:missing_target", members);
+        assert!(format!("{:#}", result.unwrap_err()).contains("@repo//lib:missing"));
 
         // Nothing loaded at all: references into the repository cannot be checked.
         let (result, _) = collect(&options, "@repo//lib:data", Vec::new());

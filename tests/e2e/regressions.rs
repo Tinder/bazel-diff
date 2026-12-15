@@ -3040,9 +3040,13 @@ fn fine_grained_extension_owner_avoids_unrelated_mapping_consumers() {
         fs::create_dir(root.join("dep_rules/examples")).unwrap();
         fs::write(
             root.join("dep_rules/examples/BUILD"),
-            "filegroup(name = \"example\", srcs = [\"//docs:docs\"])\n",
+            "load(\":defs.bzl\", \"broken_example\")\nfilegroup(name = \"example\", srcs = [\"//docs:docs\"])\nbroken_example(name = \"implicit_missing\")\n",
         )
         .unwrap();
+        fs::write(
+            root.join("dep_rules/examples/defs.bzl"),
+            "def _impl(ctx):\n    return [DefaultInfo()]\nbroken_example = rule(implementation = _impl, attrs = {\"_missing\": attr.label(default = Label(\"//:missing\"))})\n",
+        ).unwrap();
     }
     fs::write(second.path().join("app.lock"), "changed\n").unwrap();
     let args = [

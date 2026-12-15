@@ -150,13 +150,6 @@ struct HashingArgs {
     )]
     label_only_module_extensions: Vec<String>,
 
-    /// Assert that these extensions' generated repositories have no runtime dependency back into
-    /// the workspace. Fetch-time workspace inputs remain hashed. Never use for generators that
-    /// forward workspace libraries or tools, such as `rules_go`'s nogo extension.
-    /// An incorrect assertion can omit impacted targets; disabled by default.
-    #[arg(long = "fetchOnlyModuleExtensions", value_delimiter = ',')]
-    fetch_only_module_extensions: Vec<String>,
-
     /// Assert that consumers outside this root-isolated usage reach it through ordinary target inputs or BUILD loads. The named root import must cover every generated repository. Keep the whole usage on each such consumer.
     #[arg(long = "isolatedDependencyRoot")]
     isolated_dependency_root: Option<String>,
@@ -736,7 +729,6 @@ fn bazel_options(args: &HashingArgs, verbose: bool) -> Result<BazelOptions> {
         keep_going: args.keep_going,
         fine_grained_external_repos: repos,
         label_only_module_extensions: args.label_only_module_extensions.iter().cloned().collect(),
-        fetch_only_module_extensions: args.fetch_only_module_extensions.iter().cloned().collect(),
         isolated_dependency_root: args.isolated_dependency_root.clone(),
         follow_alias_inputs: args.follow_aliases_out_of_fine_grained_repos,
         exclude_external_targets: args.exclude_external_targets,
@@ -823,16 +815,6 @@ fn fingerprint_flags(
         (
             "labelOnlyModuleExtensions".into(),
             args.label_only_module_extensions
-                .iter()
-                .cloned()
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect::<Vec<_>>()
-                .join(","),
-        ),
-        (
-            "fetchOnlyModuleExtensions".into(),
-            args.fetch_only_module_extensions
                 .iter()
                 .cloned()
                 .collect::<BTreeSet<_>>()
@@ -1120,7 +1102,6 @@ fn get_bazel_options(args: &GetImpactedTargetsArgs, verbose: bool) -> BazelOptio
         keep_going: false,
         fine_grained_external_repos: BTreeSet::new(),
         label_only_module_extensions: BTreeSet::new(),
-        fetch_only_module_extensions: BTreeSet::new(),
         isolated_dependency_root: None,
         follow_alias_inputs: true,
         exclude_external_targets: false,
@@ -1576,7 +1557,6 @@ mod tests {
             fine_grained_hash_external_repos: Vec::new(),
             fine_grained_hash_external_repos_file: None,
             label_only_module_extensions: Vec::new(),
-            fetch_only_module_extensions: Vec::new(),
             isolated_dependency_root: None,
             follow_aliases_out_of_fine_grained_repos: true,
             use_cquery: false,
@@ -1845,12 +1825,10 @@ mod tests {
         first.fine_grained_hash_external_repos = vec!["maven".into(), "abc".into()];
         first.ignored_rule_hashing_attributes = vec!["z".into(), "a".into()];
         first.label_only_module_extensions = vec!["@b//:e.bzl%b".into(), "@a//:e.bzl%a".into()];
-        first.fetch_only_module_extensions = vec!["@b//:e.bzl%b".into(), "@a//:e.bzl%a".into()];
         first.isolated_dependency_root = Some("@a".into());
         let mut second = first.clone();
         second.fine_grained_hash_external_repos.reverse();
         second.label_only_module_extensions.reverse();
-        second.fetch_only_module_extensions.reverse();
         second.ignored_rule_hashing_attributes.reverse();
 
         let first_flags =
@@ -1862,10 +1840,6 @@ mod tests {
         assert_eq!(first_flags["targetType"], "GeneratedFile,Rule");
         assert_eq!(first_flags["fineGrainedHashExternalRepos"], "abc,maven");
         assert_eq!(first_flags["isolatedDependencyRoot"], "@a");
-        assert_eq!(
-            first_flags["fetchOnlyModuleExtensions"],
-            "@a//:e.bzl%a,@b//:e.bzl%b"
-        );
         assert!(!first_flags.contains_key("configuredRoots"));
         assert_eq!(
             first_flags["labelOnlyModuleExtensions"],

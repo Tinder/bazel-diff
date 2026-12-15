@@ -296,6 +296,10 @@ RUST_E2E_SUITES = [
                 "timeout": "moderate",
             },
             {
+                "name": "regressions::fine_grained_extension_owner_avoids_unrelated_mapping_consumers",
+                "timeout": "moderate",
+            },
+            {
                 "name": "regressions::fine_grained_external_hashes_are_hermetic",
                 "timeout": "moderate",
             },
@@ -305,6 +309,10 @@ RUST_E2E_SUITES = [
             },
             {
                 "name": "regressions::fine_grained_repo_rule_is_not_shadowed_by_a_same_named_module",
+                "timeout": "moderate",
+            },
+            {
+                "name": "regressions::fine_grained_repo_skips_unused_broken_dependents",
                 "timeout": "moderate",
             },
             {
@@ -376,31 +384,7 @@ RUST_E2E_SUITES = [
                 "timeout": "moderate",
             },
             {
-                "name": "regressions::repository_attribute_naming_main_source_file_propagates",
-                "timeout": "moderate",
-            },
-            {
                 "name": "regressions::repository_attribute_naming_main_target_propagates",
-                "timeout": "moderate",
-            },
-            {
-                "name": "regressions::repository_fetch_file_does_not_invalidate_unrelated_mapping_consumers",
-                "timeout": "moderate",
-            },
-            {
-                "name": "regressions::repository_fetch_only_keeps_generator_changes",
-                "timeout": "moderate",
-            },
-            {
-                "name": "regressions::repository_fetch_only_keeps_real_workspace_forwarders",
-                "timeout": "moderate",
-            },
-            {
-                "name": "regressions::repository_fetch_only_keeps_workspace_file_hashes",
-                "timeout": "moderate",
-            },
-            {
-                "name": "regressions::repository_fetch_only_requires_an_explicit_known_extension",
                 "timeout": "moderate",
             },
             {

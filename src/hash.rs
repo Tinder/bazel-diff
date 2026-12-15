@@ -335,11 +335,12 @@ fn generate_hashes_timed_inner(
             .bazel
             .query_all_targets_verified_with(|batch, inputs| prepare(batch, &[], inputs, None))?
     } else {
+        // A partial-graph tree is the workspace itself, and its recipes keep the observed
+        // toolchain edges: every change that can alter them forces a full generation.
         options.bazel.query_all_targets_encoded(
             true,
-            options.partial_tree.is_none()
-                && options.content_hashes.is_none()
-                && options.modified_filepaths.is_empty(),
+            options.partial_tree.is_some()
+                || (options.content_hashes.is_none() && options.modified_filepaths.is_empty()),
             &mut prepare,
         )?
     };

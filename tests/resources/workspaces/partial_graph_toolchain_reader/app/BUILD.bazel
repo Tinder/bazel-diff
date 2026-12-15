@@ -1,0 +1,3 @@
+load("//toolchain:defs.bzl", "reader")
+
+reader(name = "bin")

@@ -1,0 +1,8 @@
+module(name = "partial_graph_toolchain_reader_test")
+
+register_toolchains("//toolchain:demo_toolchain")
+
+# The tag's version becomes the content of @tool_data//:version.txt. See external.rs.
+tool_data = use_extension("//third_party:tool_data.bzl", "tool_data")
+tool_data.version(version = "1")
+use_repo(tool_data, "tool_data")

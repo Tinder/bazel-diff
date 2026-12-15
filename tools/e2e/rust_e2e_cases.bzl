@@ -204,6 +204,10 @@ RUST_E2E_SUITES = [
                 "timeout": "moderate",
             },
             {
+                "name": "external::partial_graph_selects_toolchain_readers_of_fine_grained_repos",
+                "timeout": "moderate",
+            },
+            {
                 "name": "external::registered_compiler_reads_fine_input_through_another_pinned_archive",
                 "timeout": "moderate",
             },

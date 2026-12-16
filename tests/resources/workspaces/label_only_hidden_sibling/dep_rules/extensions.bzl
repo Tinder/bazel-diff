@@ -14,7 +14,7 @@ def _packages_impl(ctx):
     root = [module for module in ctx.modules if module.is_root][0]
     revision = ctx.read(root.tags.configure[0].revision).strip()
     _package(name = "go_package", revision = "go", deps = ["@private_bridge//:library"])
-    _package(name = "private_bridge", revision = "bridge", deps = ["@private_spoke//:library"])
+    _package(name = "private_bridge", revision = "bridge", deps = ["@private_spoke//:library", "@dep_rules//:many_selects"])
     _package(name = "private_spoke", revision = revision)
     _package(name = "stable_package", revision = "stable")
 

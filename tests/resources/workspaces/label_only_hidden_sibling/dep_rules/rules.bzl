@@ -18,3 +18,21 @@ with_sdk = rule(
     attrs = {"_marker": attr.label(default = Label("//:marker"))},
     toolchains = [_SDK_TYPE],
 )
+
+def _with_env_impl(ctx):
+    return [DefaultInfo()]
+
+with_env = rule(
+    implementation = _with_env_impl,
+    attrs = {"env": attr.string_dict()},
+)
+
+def many_selects(count):
+    result = None
+    for i in range(count):
+        branch = select({
+            ":c%d" % i: {"k%d" % i: "on"},
+            "//conditions:default": {"k%d" % i: "off"},
+        })
+        result = branch if result == None else result | branch
+    return result

@@ -6,6 +6,8 @@ local_path_override(module_name = "dep_rules", path = "dep_rules")
 # The `packages` extension generates four repositories and the root imports two of them.
 # `@go_package` reaches the hidden `private_spoke` through the hidden `private_bridge`;
 # `@stable_package` names no sibling at all. Only `private_spoke` reads dependency.version.
+# `private_bridge` also depends on `@dep_rules//:many_selects`, whose flattened selects would
+# run Bazel out of memory.
 # The separate `go_sdk` extension supplies a toolchain that `//:uses_sdk` resolves.
 # See issue #680 and external.rs.
 packages = use_extension("@dep_rules//:extensions.bzl", "packages")

@@ -1,3 +1,5 @@
+load(":rules.bzl", "many_selects", "with_env")
+
 filegroup(
     name = "marker",
     srcs = ["marker.txt"],
@@ -8,3 +10,15 @@ toolchain_type(
     name = "fixture_sdk_type",
     visibility = ["//visibility:public"],
 )
+
+# In the closure of `@go_package`. Flattened, its 40 selects have 2^40 combinations.
+with_env(
+    name = "many_selects",
+    env = many_selects(40),
+    visibility = ["//visibility:public"],
+)
+
+[config_setting(
+    name = "c%d" % i,
+    define_values = {"c%d" % i: "1"},
+) for i in range(40)]

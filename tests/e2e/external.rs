@@ -670,7 +670,8 @@ fn label_only_extension_bump_does_not_reach_users_of_the_owner_or_its_dependents
 // imports, so the bump also reached both consumers of `@stable_package`. A label-only extension
 // now keeps only the hidden siblings that the labels named in each imported repository reach.
 // The toolchain of the separate `go_sdk` extension, which is not label-only, must keep reaching
-// `//:uses_sdk` alone.
+// `//:uses_sdk` alone. The narrowing query reaches `@dep_rules//:many_selects` and must not
+// flatten its selects.
 #[test]
 fn label_only_hidden_sibling_bump_does_not_reach_users_of_an_unrelated_import() {
     if !supports_mod_show_repo() {

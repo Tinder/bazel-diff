@@ -29,12 +29,65 @@ pub struct WebIdentitySessions {
     token_file: PathBuf,
     session_name: String,
     http: attohttpc::Session,
-    current: Mutex<Option<Session>>,
+    current: SessionCache,
 }
 
-struct Session {
+/// A source of temporary credentials that renews them itself, ahead of expiry.
+pub trait CredentialSessions: Send + Sync {
+    /// Credentials to sign the next request with.
+    fn credentials(&self) -> Result<Credentials>;
+}
+
+pub(crate) struct Session {
     credentials: Credentials,
     expires_at: SystemTime,
+}
+
+impl Session {
+    pub(crate) fn new(
+        access_key_id: String,
+        secret_access_key: String,
+        session_token: Option<String>,
+        expiration: &Rfc3339OffsetDateTime,
+    ) -> Self {
+        let expires_after = u64::try_from(expiration.unix_timestamp()).unwrap_or_default();
+        Self {
+            // No `expiration`: `rust-s3` checks it before every request and, once it passes,
+            // replaces the credentials from the default provider chain. Renewal is the session
+            // source's job, ahead of expiry.
+            credentials: Credentials {
+                access_key: Some(access_key_id),
+                secret_key: Some(secret_access_key),
+                security_token: None,
+                session_token,
+                expiration: None,
+            },
+            expires_at: UNIX_EPOCH + Duration::from_secs(expires_after),
+        }
+    }
+}
+
+/// The current session, replaced [`RENEWAL_MARGIN`] before it expires. Concurrent callers wait for
+/// a single renewal rather than each making their own.
+#[derive(Default)]
+pub(crate) struct SessionCache(Mutex<Option<Session>>);
+
+impl SessionCache {
+    pub(crate) fn credentials(
+        &self,
+        renew: impl FnOnce() -> Result<Session>,
+    ) -> Result<Credentials> {
+        let mut current = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(session) = current.as_ref() {
+            if !needs_renewal(session.expires_at, SystemTime::now()) {
+                return Ok(session.credentials.clone());
+            }
+        }
+        let session = renew()?;
+        let credentials = session.credentials.clone();
+        *current = Some(session);
+        Ok(credentials)
+    }
 }
 
 impl WebIdentitySessions {
@@ -74,24 +127,8 @@ impl WebIdentitySessions {
             token_file,
             session_name,
             http,
-            current: Mutex::new(None),
+            current: SessionCache::default(),
         })
-    }
-
-    /// Credentials to sign the next request with: the current session's, or a new session's when
-    /// the current one expires within [`RENEWAL_MARGIN`]. Concurrent callers wait for a single
-    /// exchange rather than each making their own.
-    pub fn credentials(&self) -> Result<Credentials> {
-        let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(session) = current.as_ref() {
-            if !needs_renewal(session.expires_at, SystemTime::now()) {
-                return Ok(session.credentials.clone());
-            }
-        }
-        let session = self.assume_role()?;
-        let credentials = session.credentials.clone();
-        *current = Some(session);
-        Ok(credentials)
     }
 
     /// One `AssumeRoleWithWebIdentity` call. The token file is read every time because kubelet
@@ -136,6 +173,20 @@ impl WebIdentitySessions {
     }
 }
 
+impl WebIdentitySessions {
+    /// The current session's credentials, or a new session's when the current one expires within
+    /// [`RENEWAL_MARGIN`].
+    pub fn credentials(&self) -> Result<Credentials> {
+        self.current.credentials(|| self.assume_role())
+    }
+}
+
+impl CredentialSessions for WebIdentitySessions {
+    fn credentials(&self) -> Result<Credentials> {
+        WebIdentitySessions::credentials(self)
+    }
+}
+
 /// Whether a session expiring at `expires_at` is too close to expiry to sign with at `now`.
 fn needs_renewal(expires_at: SystemTime, now: SystemTime) -> bool {
     now + RENEWAL_MARGIN >= expires_at
@@ -169,20 +220,12 @@ fn parse_session(body: &str) -> Result<Session> {
     let response: AssumeRoleWithWebIdentityResponse =
         quick_xml::de::from_str(body).context("STS answered without credentials")?;
     let sts = response.assume_role_with_web_identity_result.credentials;
-    let expires_after = u64::try_from(sts.expiration.unix_timestamp()).unwrap_or_default();
-    Ok(Session {
-        // No `expiration`: `rust-s3` checks it before every request and, once it passes, replaces
-        // the credentials from the default provider chain, which would send the token to AWS.
-        // Renewal is this module's job, ahead of expiry.
-        credentials: Credentials {
-            access_key: Some(sts.access_key_id),
-            secret_key: Some(sts.secret_access_key),
-            security_token: None,
-            session_token: sts.session_token,
-            expiration: None,
-        },
-        expires_at: UNIX_EPOCH + Duration::from_secs(expires_after),
-    })
+    Ok(Session::new(
+        sts.access_key_id,
+        sts.secret_access_key,
+        sts.session_token,
+        &sts.expiration,
+    ))
 }
 
 #[cfg(test)]

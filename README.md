@@ -622,7 +622,7 @@ gzip-compressed as `<key>.json.gz`, 2-3x smaller than the JSON a replica keeps o
 read tries the compressed object first and falls back to the plain `<key>.json` an older release
 wrote, so a mixed fleet keeps sharing entries during an upgrade. Credentials and region resolve
 through the standard AWS default provider chains (environment variables, profile, IRSA web
-identity on EKS, IMDS), or pin the region with `--s3Region`. `--s3Endpoint` plus
+identity or Pod Identity on EKS, ECS task roles, IMDS), or pin the region with `--s3Region`. `--s3Endpoint` plus
 `--s3ForcePathStyle` point the client at an S3-compatible store (MinIO, LocalStack) for local
 testing.
 
@@ -632,6 +632,14 @@ along with `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`, and `serve` sends
 `AssumeRoleWithWebIdentity` to that endpoint instead of `sts.amazonaws.com`. It renews the session
 five minutes before it expires, re-reading the token file each time, since kubelet rotates
 projected tokens. `AWS_ROLE_SESSION_NAME` names the session (default `bazel-diff`).
+
+On EKS Pod Identity and ECS task roles, `serve` fetches credentials from the container credentials
+endpoint itself (`AWS_CONTAINER_CREDENTIALS_FULL_URI` or `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`),
+sending `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` (re-read on every request) or
+`AWS_CONTAINER_AUTHORIZATION_TOKEN` as the `Authorization` header, and renews them five minutes
+before they expire. Static keys in `AWS_ACCESS_KEY_ID` and IRSA's `AWS_WEB_IDENTITY_TOKEN_FILE` take
+precedence, as in the AWS SDKs. Over plain HTTP the token is sent only to loopback and the ECS and
+EKS agent addresses.
 
 S3 errors never fail a request: a failed read is treated as a cache miss (the revision is
 regenerated — slower, but correct) and a failed write leaves the entry local-only, so an S3 outage

@@ -1,12 +1,13 @@
 use crate::bazel::BazelOptions;
 use crate::cache;
 use crate::cancel::{Cancellation, CANCELLED};
+use crate::container_credentials::ContainerCredentials;
 use crate::git::{self, DerivationPolicy, Git};
 use crate::hash::{elapsed_millis, generate_hashes_timed, GenerationTimings, HashOptions};
 use crate::model::{filter_and_sort_labels, hash_file_distances, HashFileData};
 use crate::module_graph::{bzlmod_enabled_for, impacted_with_module_changes};
 use crate::partial::{self, Classification, Glob, TreeIndex, TreeKind};
-use crate::web_identity::WebIdentitySessions;
+use crate::web_identity::{CredentialSessions, WebIdentitySessions};
 use anyhow::{anyhow, bail, Context, Result};
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
@@ -708,9 +709,9 @@ fn gunzip(data: &[u8]) -> std::io::Result<Vec<u8>> {
 struct S3Cache {
     bucket: Box<Bucket>,
     prefix: String,
-    /// Set when credentials come from a configured STS endpoint; every request then signs with
-    /// the current session.
-    sessions: Option<WebIdentitySessions>,
+    /// Set when credentials come from a configured STS endpoint or a container credentials
+    /// endpoint; every request then signs with the current session.
+    sessions: Option<Box<dyn CredentialSessions>>,
 }
 
 impl S3Cache {
@@ -728,17 +729,13 @@ impl S3Cache {
             },
             None => region_name.parse().context("invalid S3 region")?,
         };
-        let sessions = config
-            .s3_sts_endpoint
-            .as_deref()
-            .map(WebIdentitySessions::from_env)
-            .transpose()?;
+        let sessions = credential_sessions(config.s3_sts_endpoint.as_deref())?;
         // A failed first exchange fails startup, as an unresolvable default chain does; later
         // renewals degrade like any other S3 failure.
         let credentials = match &sessions {
             Some(sessions) => sessions
                 .credentials()
-                .context("failed to assume the S3 role at the STS endpoint")?,
+                .context("failed to obtain S3 session credentials")?,
             None => Credentials::default().context("failed to resolve AWS credentials")?,
         };
         let mut bucket =
@@ -753,8 +750,8 @@ impl S3Cache {
         })
     }
 
-    /// The bucket to send the next request with, signed by the current web-identity session when
-    /// one is configured.
+    /// The bucket to send the next request with, signed by the current session when one is
+    /// configured.
     fn signing_bucket(&self) -> Result<Cow<'_, Bucket>> {
         let Some(sessions) = &self.sessions else {
             return Ok(Cow::Borrowed(&self.bucket));
@@ -810,6 +807,21 @@ impl S3Cache {
             self.object_key(name)
         );
     }
+}
+
+/// The session source the S3 tier renews itself, or `None` for `aws-creds`' default chain. A
+/// configured STS endpoint wins; a container credentials endpoint (EKS Pod Identity, ECS) is used
+/// unless static keys or a web identity token come first in the AWS SDKs' chain.
+fn credential_sessions(sts_endpoint: Option<&str>) -> Result<Option<Box<dyn CredentialSessions>>> {
+    if let Some(endpoint) = sts_endpoint {
+        return Ok(Some(Box::new(WebIdentitySessions::from_env(endpoint)?)));
+    }
+    if std::env::var_os("AWS_ACCESS_KEY_ID").is_some()
+        || std::env::var_os("AWS_WEB_IDENTITY_TOKEN_FILE").is_some()
+    {
+        return Ok(None);
+    }
+    Ok(ContainerCredentials::from_env()?.map(|source| Box::new(source) as _))
 }
 
 /// Renders a non-2xx response for a warning, matching how `S3Error::HttpFailWithBody` reads.
@@ -3339,7 +3351,7 @@ mod tests {
         let cache = S3Cache {
             bucket,
             prefix: String::new(),
-            sessions: Some(sessions),
+            sessions: Some(Box::new(sessions)),
         };
 
         let fetched = cache.get("entry.json.gz");

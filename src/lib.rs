@@ -8,6 +8,7 @@ pub mod bazel;
 pub mod cache;
 pub mod cancel;
 mod components;
+pub mod container_credentials;
 pub mod explain;
 pub mod fingerprint;
 pub mod git;

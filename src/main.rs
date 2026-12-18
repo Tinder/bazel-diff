@@ -839,6 +839,7 @@ fn fingerprint_flags(
         ("keepGoing".into(), args.keep_going.to_string()),
         ("cycleComponents".into(), "1".into()),
         ("stackSourcePaths".into(), "1".into()),
+        ("resolvedModuleEdges".into(), "1".into()),
         (
             "localArchiveBuildFile".into(),
             bazel_diff::cache::LOCAL_ARCHIVE_BUILD_FILE_VERSION.to_string(),
@@ -1840,6 +1841,7 @@ mod tests {
         assert_eq!(first_flags["targetType"], "GeneratedFile,Rule");
         assert_eq!(first_flags["fineGrainedHashExternalRepos"], "abc,maven");
         assert_eq!(first_flags["isolatedDependencyRoot"], "@a");
+        assert_eq!(first_flags["resolvedModuleEdges"], "1");
         assert!(!first_flags.contains_key("configuredRoots"));
         assert_eq!(
             first_flags["labelOnlyModuleExtensions"],
@@ -3091,6 +3093,16 @@ mod tests {
         .unwrap();
         assert_eq!(counted(&args), 1);
         fs::write(repo.path().join("file.txt"), "two").unwrap();
+
+        // Version 20 could record the wrong sibling of a multi-version module. Do not
+        // derive from those edges even when the edit changes only source contents.
+        outdated.partial.as_mut().unwrap().version = 20;
+        fs::write(
+            &base_path,
+            serde_json::to_vec(&outdated.serialized(true, false)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(counted(&args), 1);
 
         let mut no_recipes = base.clone();
         no_recipes.partial = None;

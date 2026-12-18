@@ -4826,6 +4826,98 @@ fn main_target_edges(
     (targets, repositories)
 }
 
+/// Resolve both ends of each module edge before breaking cycles. Different
+/// versions of a module may also have different dependencies of their own.
+fn resolve_module_edges(
+    graph: &BTreeMap<String, BTreeSet<String>>,
+    repositories: &[Repository],
+) -> (BTreeMap<String, BTreeSet<String>>, BTreeSet<String>) {
+    let mut by_name = BTreeMap::<&str, Vec<&str>>::new();
+    for canonical in repositories
+        .iter()
+        .filter_map(|r| r.canonical_name.as_deref())
+    {
+        if let Some((name, version)) = canonical.split_once('+') {
+            if !version.contains('+') {
+                by_name.entry(name).or_default().push(canonical);
+            }
+        }
+    }
+    let mut ambiguous = BTreeSet::new();
+    for (&name, names) in &mut by_name {
+        names.sort_unstable();
+        names.dedup();
+        if names.len() > 1 {
+            ambiguous.insert(name);
+        }
+    }
+    // A partial repository inventory may have lost a version the graph saw.
+    let mut versions = BTreeMap::new();
+    for (name, version) in graph
+        .keys()
+        .chain(graph.values().flatten())
+        .filter_map(|key| key.split_once('@'))
+    {
+        if versions
+            .insert(name, version)
+            .is_some_and(|prior| prior != version)
+        {
+            ambiguous.insert(name);
+        }
+    }
+    // A single version normally has no suffix. An ambiguous name without
+    // a matching version must retain all candidates, not the last one seen.
+    // As before, don't use multi-version or incomplete inputs for projection.
+    let resolve = |key: &str| -> (&[&str], bool) {
+        let (name, version) = key.split_once('@').unwrap_or((key, ""));
+        let Some(names) = by_name.get(name) else {
+            return (&[], false);
+        };
+        let unique = !ambiguous.contains(name);
+        if !version.is_empty() {
+            if let Some(exact) = names
+                .iter()
+                .find(|repo| repo.split_once('+').is_some_and(|(_, v)| v == version))
+            {
+                return (std::slice::from_ref(exact), unique);
+            }
+        }
+        (
+            names,
+            unique && (version.is_empty() || names[0].ends_with('+')),
+        )
+    };
+    let mut edges = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut incomplete = ambiguous
+        .iter()
+        .filter_map(|name| by_name.get(name))
+        .flatten()
+        .map(|&repo| repo.to_owned())
+        .collect::<BTreeSet<_>>();
+    for (owner, dependencies) in graph {
+        let (parents, unique) = resolve(owner);
+        for &parent in parents {
+            let inputs = edges.entry(parent.to_owned()).or_default();
+            let mut complete = unique;
+            for dependency in dependencies {
+                let (children, unambiguous) = resolve(dependency);
+                complete &= unambiguous;
+                inputs.extend(children.iter().map(|&child| child.to_owned()));
+            }
+            if !complete {
+                incomplete.insert(parent.to_owned());
+            }
+        }
+    }
+    let acyclic = break_module_cycles(&edges);
+    for (owner, inputs) in edges {
+        if acyclic.get(&owner) != Some(&inputs) {
+            incomplete.insert(owner);
+        }
+    }
+    (acyclic, incomplete)
+}
+
 fn repository_rows<T>(
     mut repositories: Vec<Repository>,
     canonical_to_apparent: &BTreeMap<String, Vec<String>>,
@@ -4849,28 +4941,7 @@ fn repository_rows<T>(
             .cloned()
             .unwrap_or_else(|| vec![canonical.to_owned()])
     };
-    let mut module_to_canonical = BTreeMap::<String, String>::new();
-    let mut ambiguous_modules = BTreeSet::new();
-    for repository in &repositories {
-        let Some(canonical) = repository.canonical_name.as_deref() else {
-            continue;
-        };
-        if canonical.matches('+').count() != 1 {
-            continue;
-        }
-        let module = canonical.split('+').next().unwrap_or(canonical);
-        match module_to_canonical.entry(module.to_owned()) {
-            Entry::Vacant(entry) => {
-                entry.insert(canonical.to_owned());
-            }
-            Entry::Occupied(mut entry) => {
-                if entry.get() != canonical {
-                    ambiguous_modules.insert(entry.key().clone());
-                    entry.insert(canonical.to_owned());
-                }
-            }
-        }
-    }
+    let (module_edges, incomplete_modules) = resolve_module_edges(module_edges, &repositories);
 
     // An extension's repositories are built by the owning module's extension code, from tags
     // the owning module's definition shapes, so that definition -- attributes, override patches,
@@ -5033,44 +5104,23 @@ fn repository_rows<T>(
         let owner_definition_hash = extension
             .and_then(|extension| extension_repo_owner(extension, &module_definitions))
             .map(|(_module_repo, definition_hash)| definition_hash.as_str());
-        let module = (canonical.matches('+').count() == 1)
-            .then(|| canonical.split('+').next().unwrap_or(canonical));
+        let dependencies = module_edges.get(canonical);
         // A successful `mod graph` may still honor display filters. The owner's
         // completed mapping is independent of them and must account for every
         // regular repository dependency before this node can be projected.
-        let ordinary_complete = module.is_some_and(|module| {
-            !ambiguous_modules.contains(module)
-                && module_edges
-                    .get(module)
-                    .into_iter()
-                    .flatten()
-                    .all(|dependency| {
-                        !ambiguous_modules.contains(dependency.as_str())
-                            && module_to_canonical.contains_key(dependency)
-                    })
-                && module_mappings.get(canonical).is_some_and(|mapping| {
-                    mapping.values().all(|dependency| {
-                        if dependency == canonical
-                            || WELL_KNOWN_MODULES.contains(&dependency.as_str())
-                            || is_extension_repo(dependency)
-                        {
-                            return true;
-                        }
-                        let Some(name) = dependency.split_once('+').map(|(name, _)| name) else {
-                            return false;
-                        };
-                        !ambiguous_modules.contains(name)
-                            && module_to_canonical.get(name) == Some(dependency)
-                            && module_edges
-                                .get(module)
-                                .is_some_and(|dependencies| dependencies.contains(name))
-                    })
+        let ordinary_complete = canonical.matches('+').count() == 1
+            && !incomplete_modules.contains(canonical)
+            && module_mappings.get(canonical).is_some_and(|mapping| {
+                mapping.values().all(|dependency| {
+                    dependency == canonical
+                        || WELL_KNOWN_MODULES.contains(&dependency.as_str())
+                        || is_extension_repo(dependency)
+                        || dependencies.is_some_and(|deps| deps.contains(dependency))
                 })
-        });
-        let ordinary_dependencies = module
+            });
+        let ordinary_dependencies = dependencies
             .into_iter()
-            .flat_map(|module| module_edges.get(module).into_iter().flatten())
-            .filter_map(|dependency| module_to_canonical.get(dependency))
+            .flatten()
             .chain(
                 main_target_repositories
                     .get(canonical)
@@ -7027,28 +7077,33 @@ fn normalize_workspace_attributes(attributes: &mut [Attribute], roots: &[String]
 }
 
 fn parse_module_dependency_edges(json: &str) -> BTreeMap<String, BTreeSet<String>> {
+    fn identity(node: &serde_json::Value) -> Option<&str> {
+        let name = node.get("name")?.as_str()?;
+        Some(
+            node.get("key")
+                .and_then(serde_json::Value::as_str)
+                .filter(|key| {
+                    *key == "<root>"
+                        || key
+                            .split_once('@')
+                            .is_some_and(|(n, version)| n == name && !version.is_empty())
+                })
+                .unwrap_or(name),
+        )
+    }
     fn walk(value: &serde_json::Value, edges: &mut BTreeMap<String, BTreeSet<String>>) {
-        let Some(object) = value.as_object() else {
+        let Some(owner) = identity(value) else {
             return;
         };
-        let Some(name) = object.get("name").and_then(serde_json::Value::as_str) else {
-            return;
-        };
-        let Some(dependencies) = object
+        let Some(dependencies) = value
             .get("dependencies")
             .and_then(serde_json::Value::as_array)
         else {
             return;
         };
+        let children = edges.entry(owner.to_owned()).or_default();
+        children.extend(dependencies.iter().filter_map(identity).map(str::to_owned));
         for dependency in dependencies {
-            if let Some(dependency_name) =
-                dependency.get("name").and_then(serde_json::Value::as_str)
-            {
-                edges
-                    .entry(name.to_owned())
-                    .or_default()
-                    .insert(dependency_name.to_owned());
-            }
             walk(dependency, edges);
         }
     }
@@ -7058,7 +7113,7 @@ fn parse_module_dependency_edges(json: &str) -> BTreeMap<String, BTreeSet<String
     };
     let mut edges = BTreeMap::new();
     walk(&value, &mut edges);
-    break_module_cycles(&edges)
+    edges
 }
 
 /// Every module in the resolved graph whose repository is not in the root's repo mapping, as
@@ -7096,7 +7151,7 @@ fn hidden_module_repo_names(
     };
     let mut keys = BTreeMap::new();
     walk(&value, &mut keys);
-    module_repo_names(&keys, canonical_to_apparent, false)
+    module_repo_names(&keys, canonical_to_apparent)
 }
 
 /// Decode the fields `JsonOutputFormatter` uses for repository enumeration. Repeated and cycle
@@ -7179,20 +7234,22 @@ fn isolated_module_repo_names(
             bail!("module graph entry {key} is only an unexpanded reference");
         }
     }
-    Ok(module_repo_names(&keys, canonical_to_apparent, true))
+    Ok(module_repo_names(&keys, canonical_to_apparent))
 }
 
-/// Required inventories match full canonical names: importing one version does not expose another
-/// version's mapping. The tolerant path retains its historical module-name filtering.
+/// Importing one version does not expose another version's mapping. A
+/// versioned root import also tells us how to name a sibling when the graph
+/// has been filtered and only one version of that module is visible in it.
 fn module_repo_names(
     keys: &BTreeMap<String, String>,
     canonical_to_apparent: &BTreeMap<String, Vec<String>>,
-    exact_visibility: bool,
 ) -> BTreeMap<String, String> {
-    let visible_modules = canonical_to_apparent
+    let versioned = canonical_to_apparent
         .keys()
-        .filter(|canonical| canonical.matches('+').count() <= 1)
-        .filter_map(|canonical| canonical.split('+').next())
+        .filter_map(|canonical| {
+            let (name, suffix) = canonical.split_once('+')?;
+            (!suffix.is_empty() && !suffix.contains('+')).then_some(name)
+        })
         .collect::<BTreeSet<_>>();
     let mut versions_by_name = BTreeMap::<&str, usize>::new();
     for name in keys.values() {
@@ -7200,19 +7257,15 @@ fn module_repo_names(
     }
     keys.iter()
         .filter_map(|(key, name)| {
-            if !exact_visibility && visible_modules.contains(name.as_str()) {
-                return None;
-            }
             let version = key.rsplit_once('@').map_or("", |(_, version)| version);
             let canonical = if WELL_KNOWN_MODULES.contains(&name.as_str()) {
                 name.clone()
-            } else if versions_by_name.get(name.as_str()).copied().unwrap_or(0) > 1 {
+            } else if versions_by_name[name.as_str()] > 1 || versioned.contains(name.as_str()) {
                 format!("{name}+{version}")
             } else {
                 format!("{name}+")
             };
-            (!exact_visibility || !canonical_to_apparent.contains_key(&canonical))
-                .then(|| (key.clone(), canonical))
+            (!canonical_to_apparent.contains_key(&canonical)).then(|| (key.clone(), canonical))
         })
         .collect()
 }
@@ -8226,7 +8279,7 @@ mod tests {
             {"name":"c","dependencies":[]}
           ]
         }"#;
-        let edges = parse_module_dependency_edges(graph);
+        let edges = break_module_cycles(&parse_module_dependency_edges(graph));
         assert_eq!(edges["root"], BTreeSet::from(["a".into(), "c".into()]));
         assert_eq!(edges["a"], BTreeSet::from(["b".into()]));
         assert!(edges["b"].is_empty());
@@ -9113,6 +9166,120 @@ mod tests {
     }
 
     #[test]
+    fn module_edge_fallback_keeps_candidates_and_resolves_aliases_before_cycles() {
+        let graph = BTreeMap::from([
+            ("reader".into(), BTreeSet::from(["multi".into()])),
+            ("missing".into(), BTreeSet::from(["multi@3.0".into()])),
+            ("stale".into(), BTreeSet::from(["only@2.0".into()])),
+            // multi@1 -> bridge -> multi@2 is not a cycle. The two spellings
+            // of bridge, however, resolve to the same repository.
+            ("multi@1.0".into(), BTreeSet::from(["bridge@1.0".into()])),
+            ("bridge".into(), BTreeSet::from(["multi@2.0".into()])),
+            ("bridge@1.0".into(), BTreeSet::from(["bridge".into()])),
+        ]);
+        let mut repos = [
+            "reader+",
+            "missing+",
+            "stale+",
+            "only+1.0",
+            "multi+1.0",
+            "multi+2.0",
+            "bridge+",
+        ]
+        .map(|name| Repository {
+            canonical_name: Some(name.into()),
+            ..Default::default()
+        });
+        let forward = resolve_module_edges(&graph, &repos);
+        repos.reverse();
+        assert_eq!(forward, resolve_module_edges(&graph, &repos));
+        let (edges, incomplete) = forward;
+
+        let both = BTreeSet::from(["multi+1.0".to_owned(), "multi+2.0".to_owned()]);
+        assert_eq!(edges["reader+"], both);
+        assert_eq!(edges["missing+"], both);
+        assert_eq!(edges["stale+"], BTreeSet::from(["only+1.0".into()]));
+        for parent in ["reader+", "missing+", "stale+", "multi+2.0", "bridge+"] {
+            assert!(incomplete.contains(parent), "{parent} marked complete");
+        }
+        assert_eq!(edges["multi+1.0"], BTreeSet::from(["bridge+".into()]));
+        assert_eq!(edges["bridge+"], BTreeSet::from(["multi+2.0".into()]));
+        assert!(edges["multi+2.0"].is_empty());
+
+        // An incomplete inventory with one unversioned repository cannot
+        // certify that it represents both versions observed in the graph.
+        let single = [Repository {
+            canonical_name: Some("multi+".into()),
+            ..Default::default()
+        }];
+        assert!(resolve_module_edges(&graph, &single).1.contains("multi+"));
+    }
+
+    #[test]
+    fn multiple_version_override_preserves_distinct_repository_edges() {
+        let mapping = parse_repo_mapping(r#"{"":"","renamed":"left+","right":"right+"}"#);
+        let graph = r#"{
+          "key":"<root>","name":"root","dependencies":[
+            {"key":"left@1.0","name":"left","dependencies":[
+              {"key":"multi@1.0","name":"multi","dependencies":[
+                {"key":"leaf_a@1.0","name":"leaf_a","dependencies":[]}]}]},
+            {"key":"right@1.0","name":"right","dependencies":[
+              {"key":"multi@2.0","name":"multi","dependencies":[
+                {"key":"leaf_b@1.0","name":"leaf_b","dependencies":[]}]}]}
+          ]
+        }"#;
+        let edges = parse_module_dependency_edges(graph);
+        let imported = BTreeSet::new();
+        let forward = [
+            "left+",
+            "right+",
+            "multi+1.0",
+            "multi+2.0",
+            "leaf_a+",
+            "leaf_b+",
+        ];
+        let mut reversed = forward;
+        reversed.reverse();
+        for order in [forward, reversed] {
+            // Ordinary module edges must agree in query and cquery mode.
+            for extension_edges in [Some(&imported), None] {
+                let repositories = order
+                    .into_iter()
+                    .map(|canonical| Repository {
+                        canonical_name: Some(canonical.into()),
+                        repo_rule_name: Some("http_archive".into()),
+                        ..Default::default()
+                    })
+                    .collect();
+                let targets = lower_repositories(
+                    repositories,
+                    &mapping,
+                    ModuleDependencies {
+                        edges: &edges,
+                        mappings: &BTreeMap::new(),
+                        main_targets: MainTargetEdges::default(),
+                    },
+                    extension_edges,
+                    &LabelOnlyRepositories::default(),
+                    Path::new("."),
+                    &mut materialize_repository_inputs,
+                );
+                let inputs = targets
+                    .iter()
+                    .map(|target| {
+                        let rule = target.rule.as_option().unwrap();
+                        (rule.name.as_str(), rule.rule_input.as_slice())
+                    })
+                    .collect::<BTreeMap<_, _>>();
+                assert_eq!(inputs["//external:renamed"], ["//external:multi+1.0"]);
+                assert_eq!(inputs["//external:right"], ["//external:multi+2.0"]);
+                assert_eq!(inputs["//external:multi+1.0"], ["//external:leaf_a+"]);
+                assert_eq!(inputs["//external:multi+2.0"], ["//external:leaf_b+"]);
+            }
+        }
+    }
+
+    #[test]
     fn modules_hidden_from_the_root_stay_on_the_repository_path() {
         // Issue #510: root -> facade -> middle (apparent name only inside facade) -> leaf.
         let mapping = parse_repo_mapping(
@@ -9668,10 +9835,15 @@ exit 1
 
         let mut one_version = mapping;
         one_version.insert("multi+1.0".into(), vec!["multi".into()]);
-        let legacy = hidden_module_repo_names(graph, &one_version);
-        assert_eq!(legacy.get("multi@1.0"), None);
-        assert_eq!(legacy.get("multi@2.0"), None);
         let isolated = isolated_module_repo_names(graph, &one_version).unwrap();
+        assert_eq!(hidden_module_repo_names(graph, &one_version), isolated);
+        let filtered = r#"{"key":"multi@2.0","name":"multi","dependencies":[]}"#;
+        assert_eq!(
+            hidden_module_repo_names(filtered, &one_version),
+            BTreeMap::from([("multi@2.0".to_owned(), "multi+2.0".to_owned())])
+        );
+        one_version.insert("multi+2.0".into(), vec!["second".into()]);
+        assert!(hidden_module_repo_names(filtered, &one_version).is_empty());
         assert_eq!(isolated.get("multi@1.0"), None);
         assert_eq!(
             isolated.get("multi@2.0").map(String::as_str),

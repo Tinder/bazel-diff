@@ -495,6 +495,109 @@ fn single_version_override_patch_change(generate_args: &[&str]) {
     );
 }
 
+/// The module `rdeps` query must only consider targets in a changed external repo that are
+/// reachable from the workspace (`//...`). External modules often ship unreferenced packages
+/// (e.g. BCR test modules or legacy BUILD files) that cannot be loaded as a dependency; expanding
+/// `@@<repo>//...` would fail on those packages and fall back to marking every workspace target
+/// as impacted.
+#[test]
+fn module_change_ignores_unloadable_unreferenced_external_packages() {
+    if !supports_mod_show_repo() {
+        return;
+    }
+    let broken_packages = [
+        (
+            "broken_bcr_test/BUILD.bazel",
+            "load(\"@nonexistent_dev_dep//:defs.bzl\", \"something\")\n",
+        ),
+        (
+            "broken_legacy/BUILD.bazel",
+            "undefined_legacy_rule(name = \"conformance\")\n",
+        ),
+    ];
+    let prepare = |version: &str| {
+        let workspace = copy_workspace("single_version_override_patch");
+        if version != "1.0" {
+            for path in ["MODULE.bazel", "dep_src/MODULE.bazel"] {
+                edit(&workspace.path().join(path), |text| {
+                    text.replace("version = \"1.0\"", &format!("version = \"{version}\""))
+                });
+            }
+        }
+        write_local_registry_version_with_extra(workspace.path(), version, &broken_packages);
+        workspace
+    };
+    let base = prepare("1.0");
+    let head = prepare("2.0");
+
+    // Control: the old `rdeps(//..., @@dep+//...)` query fails because it loads every package in
+    // `@@dep+`, including the unreferenced broken ones.
+    let old_query = std::process::Command::new(bazel())
+        .current_dir(head.path())
+        .args(["query", "rdeps(//..., @@dep+//...)", "--output=label"])
+        .output()
+        .unwrap();
+    assert!(
+        !old_query.status.success(),
+        "expected @@dep+//... expansion to fail on unloadable packages"
+    );
+
+    let output = tempfile::tempdir().unwrap();
+    let base_hashes = output.path().join("base.json");
+    let head_hashes = output.path().join("head.json");
+    let result = output.path().join("impacted.txt");
+    let gen_args = [
+        "--useCquery",
+        "--keep_going=false",
+        "--targetType=Rule",
+        "--excludeExternalTargets",
+    ];
+    for (workspace, hashes) in [(&base, &base_hashes), (&head, &head_hashes)] {
+        let generated = generate(workspace.path(), hashes, &gen_args);
+        assert!(
+            generated.status.success(),
+            "{}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+    }
+
+    let head_json: Value = serde_json::from_slice(&fs::read(&head_hashes).unwrap()).unwrap();
+    assert!(
+        head_json["hashes"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .any(|label| label.starts_with("@@dep+//")),
+        "expected @@dep+// target in head hashes so module rdeps runs"
+    );
+
+    let compared = impacted(head.path(), &base_hashes, &head_hashes, &result, &["-v"]);
+    let stderr = String::from_utf8_lossy(&compared.stderr);
+    assert!(compared.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("Executing Query: rdeps(//..., filter("),
+        "expected filtered rdeps query to execute: {stderr}"
+    );
+    assert!(
+        !stderr.contains("Unioned rdeps query failed"),
+        "rdeps query fell back unexpectedly: {stderr}"
+    );
+
+    let impacted_targets = read_lines(&result);
+    assert!(
+        impacted_targets
+            .iter()
+            .any(|label| label == "//:consumer" || label == "@@//:consumer"),
+        "{impacted_targets:?}"
+    );
+    assert!(
+        !impacted_targets
+            .iter()
+            .any(|label| label.ends_with(":control")),
+        "unrelated target should not be impacted: {impacted_targets:?}"
+    );
+}
+
 #[test]
 fn single_version_override_patch_change_reaches_consumer_query() {
     single_version_override_patch_change(&[]);
@@ -940,6 +1043,14 @@ fn write_local_registry(workspace: &std::path::Path) {
 }
 
 fn write_local_registry_version(workspace: &std::path::Path, version: &str) {
+    write_local_registry_version_with_extra(workspace, version, &[]);
+}
+
+fn write_local_registry_version_with_extra(
+    workspace: &std::path::Path,
+    version: &str,
+    extra: &[(&str, &str)],
+) {
     use sha2::{Digest, Sha256};
     use std::io::Write;
 
@@ -951,6 +1062,10 @@ fn write_local_registry_version(workspace: &std::path::Path, version: &str) {
         zip.start_file(format!("dep/{name}"), options).unwrap();
         zip.write_all(&fs::read(workspace.join("dep_src").join(name)).unwrap())
             .unwrap();
+    }
+    for (name, contents) in extra {
+        zip.start_file(format!("dep/{name}"), options).unwrap();
+        zip.write_all(contents.as_bytes()).unwrap();
     }
     zip.finish().unwrap();
     let digest = Sha256::digest(fs::read(&archive).unwrap());

@@ -99,6 +99,26 @@ jobs:
             "${{ matrix.bazel }}" > "$TMP/incompatible_flags.txt"
           echo "BCR tests these flags on Bazel ${{ matrix.bazel }}:"
           cat "$TMP/incompatible_flags.txt"
+      - name: Check that dependents inherit no toolchain registrations
+        # BCR's tools/toolchain_registrations.py rejects a module whose non-dev
+        # register_toolchains calls cover toolchain types it does not own
+        # (bazelbuild/bazel#32428). bazel-diff owns no toolchain type, so every
+        # registration must be dev_dependency = True; //:bazel-diff supplies its
+        # toolchains through a transition instead (//toolchains:defs.bzl).
+        # `bazel mod show_toolchains` needs Bazel 9.4.0, the version BCR pins.
+        if: matrix.os == 'ubuntu-latest' && matrix.bazel == '9.x'
+        working-directory: ${{ runner.temp }}/consumer
+        env:
+          USE_BAZEL_VERSION: 9.4.0
+        run: |
+          out=$(bazelisk mod show_toolchains bazel-diff --output=json)
+          echo "$out"
+          echo "$out" | python3 -c '
+          import json, sys
+          found = [r["pattern"] for line in sys.stdin if line.strip() for r in json.loads(line)["registrations"]]
+          if found:
+              sys.exit("::error::BCR presubmit would fail: non-dev toolchain registrations: " + ", ".join(found))
+          '
       - name: Build BCR verify_targets as a consumer
         working-directory: ${{ runner.temp }}/consumer
         # Keep in sync with the build_targets in .bcr/presubmit.yml.

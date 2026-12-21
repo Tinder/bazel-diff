@@ -1,5 +1,6 @@
 load("@rules_license//rules:license.bzl", "license")
 load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rustfmt_test")
+load("//toolchains:defs.bzl", "with_bazel_diff_toolchains")
 
 exports_files(
     [
@@ -17,9 +18,12 @@ exports_files(
     visibility = ["//tests:__pkg__"],
 )
 
-alias(
+# The label dependents use (`bazel run @bazel-diff//:bazel-diff`). It carries
+# the Rust and LLVM toolchains with it, so a dependent registers none; see
+# //toolchains:defs.bzl.
+with_bazel_diff_toolchains(
     name = "bazel-diff",
-    actual = "//src:bazel-diff",
+    binary = "//src:bazel-diff",
     visibility = ["//visibility:public"],
 )
 
@@ -28,7 +32,7 @@ alias(
 # It is the same binary as //:bazel-diff; prefer that label.
 alias(
     name = "bazel-diff-rust",
-    actual = "//src:bazel-diff",
+    actual = ":bazel-diff",
     visibility = ["//visibility:public"],
 )
 

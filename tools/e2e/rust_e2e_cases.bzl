@@ -60,6 +60,10 @@ RUST_E2E_SUITES = [
                 "timeout": "moderate",
             },
             {
+                "name": "core::serve_partial_graph_probes_packages_of_added_files",
+                "timeout": "moderate",
+            },
+            {
                 "name": "core::serve_partial_graph_rebuilds_for_local_repository_edits",
                 "timeout": "moderate",
             },

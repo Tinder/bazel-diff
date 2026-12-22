@@ -10,7 +10,7 @@ night after night, that
     same as the default mode's, and a derived cache entry is byte-identical to the entry a full
     generation in the same mode writes for that revision;
   * correctness of the classifier: the scenarios that must derive do, and the ones that must not
-    (a BUILD or MODULE edit, an added or deleted path) fall back to a full generation;
+    (a BUILD or MODULE edit) fall back to a full generation;
   * speed: how long the `to` retrieval and the whole request take, derived versus the default
     mode's full generation, cold (fresh Bazel server) and warm.
 
@@ -35,8 +35,8 @@ one extra commit per scenario that the baseline answers against a freshly restar
   chain           a second leaf edit on top of leaf_edit            derive from a derived entry
   build_edit      touch a BUILD.bazel (plus a leaf edit)            full generation
   module_edit     touch MODULE.bazel                                full generation
-  add_file        add an unreferenced file                          full generation
-  delete_file     delete the unreferenced tracked file (+ leaf)  full generation
+  add_file        add an unreferenced file                          derive (package probe)
+  delete_file     delete the unreferenced tracked file (+ leaf)  derive (package probe)
 
 A real repository (--repo-url) is replayed instead along its first-parent history (--repo-commits
 consecutive pairs ending at --repo-to): there is no expected mode, so the report shows how often
@@ -90,8 +90,8 @@ SCENARIOS: dict[str, str] = {
     "chain": "derived",
     "build_edit": "full",
     "module_edit": "full",
-    "add_file": "full",
-    "delete_file": "full",
+    "add_file": "derived",
+    "delete_file": "derived",
 }
 # A tracked file no target reads; committed into the base revision by this harness.
 UNMATCHED_FILE = "docs/NOTES.md"

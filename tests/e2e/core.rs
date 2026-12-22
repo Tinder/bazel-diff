@@ -1,5 +1,5 @@
 use crate::support::*;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
 
@@ -411,6 +411,107 @@ fn serve_partial_graph_derives_source_edits() {
                     .is_some_and(|name| name.starts_with(&to_tree) && name.ends_with(".json"))
             })
             .unwrap_or_else(|| panic!("no entry for tree {to_tree} in {}", cache.display()));
+        fs::read(path).unwrap()
+    };
+    assert_eq!(
+        entry(partial_cache.path()),
+        entry(verify_cache.path()),
+        "derived and fully generated entries differ"
+    );
+}
+
+/// `--partialGraph`: an added file no target declares is derived after probing its package, and
+/// the derived entry is byte-identical to a full generation's; a file a `glob` picks up changes
+/// the package's targets, so it falls back to a full generation that reports the globbing rule.
+#[test]
+fn serve_partial_graph_probes_packages_of_added_files() {
+    let workspace = copy_workspace("distance_metrics");
+    let build = workspace.path().join("A/BUILD");
+    let original = fs::read_to_string(&build).unwrap();
+    fs::write(
+        &build,
+        format!("{original}\nsh_library(\n    name = \"globbed\",\n    srcs = glob([\"extra/*.sh\"], allow_empty = True),\n)\n"),
+    )
+    .unwrap();
+    let from = init_git(workspace.path());
+    fs::write(workspace.path().join("A/notes.txt"), "unreferenced\n").unwrap();
+    let unreferenced = commit(workspace.path(), "add an unreferenced file");
+    fs::create_dir(workspace.path().join("A/extra")).unwrap();
+    fs::write(workspace.path().join("A/extra/new.sh"), "echo new\n").unwrap();
+    let globbed = commit(workspace.path(), "add a globbed file");
+    let unreferenced_tree = git(
+        workspace.path(),
+        &["rev-parse", &format!("{unreferenced}^{{tree}}")],
+    );
+
+    let query = |server: &ServerProcess, path: &str| -> Value {
+        let (status, body) = server.get(path).unwrap();
+        assert_eq!(status, 200, "{path}: {body}");
+        serde_json::from_str(&body).unwrap()
+    };
+    let partial_cache = tempfile::tempdir().unwrap();
+    {
+        let server =
+            ServerProcess::start(workspace.path(), partial_cache.path(), &["--partialGraph"]);
+        let body = query(
+            &server,
+            &format!("/impacted_targets?from={from}&to={unreferenced}&profile=true"),
+        );
+        let generation = &body["profile"]["hashRetrievals"][1]["generation"];
+        assert_eq!(generation["mode"], "derived", "{body}");
+        assert_eq!(generation["probePackages"], 1, "{body}");
+        assert_eq!(body["impactedTargets"], json!([]), "{body}");
+
+        let body = query(
+            &server,
+            &format!("/impacted_targets?from={unreferenced}&to={globbed}&profile=true"),
+        );
+        let generation = &body["profile"]["hashRetrievals"][1]["generation"];
+        assert_eq!(generation["mode"], "full", "{body}");
+        assert!(
+            generation["partialFallbackReason"]
+                .as_str()
+                .unwrap()
+                .contains("changes the targets of //A:*"),
+            "{body}"
+        );
+        assert!(
+            body["impactedTargets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|label| label == "//A:globbed"),
+            "{body}"
+        );
+    }
+
+    let verify_cache = tempfile::tempdir().unwrap();
+    {
+        let server =
+            ServerProcess::start(workspace.path(), verify_cache.path(), &["--partialGraph"]);
+        query(
+            &server,
+            &format!("/impacted_targets?from={unreferenced}&to={unreferenced}"),
+        );
+    }
+    let entry = |cache: &Path| {
+        let path = fs::read_dir(cache)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| {
+                        name.starts_with(&unreferenced_tree) && name.ends_with(".json")
+                    })
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "no entry for tree {unreferenced_tree} in {}",
+                    cache.display()
+                )
+            });
         fs::read(path).unwrap()
     };
     assert_eq!(

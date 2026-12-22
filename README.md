@@ -767,9 +767,13 @@ Notes and operational guidance:
   digest of everything that feeds its hash except source content, plus its ordered source inputs
   and dependencies), and a request whose `to` revision is not cached is answered by re-evaluating
   the cached `from` entry's recipes against `git ls-tree` of `to` -- no checkout, no `bazel query`
-  -- when `git diff` between the two only modifies the content of regular files. Anything else
-  falls back to a full generation: an added, deleted, renamed or type-changed path; a symlink or
-  submodule on either side; a change to a file Bazel reads while loading (`BUILD`, `BUILD.bazel`,
+  -- when `git diff` between the two only modifies, adds or deletes regular files. An added or
+  deleted file reaches the graph only through its own package (a label naming it,
+  `exports_files`, or a `glob`, which stops at subpackages), so `serve` first loads each such
+  file's package with `bazel query '//pkg:*'` at both revisions and derives only if their targets
+  are identical: two checkouts and a query of a few packages instead of the whole graph. Anything
+  else falls back to a full generation: such a package whose targets differ; a renamed or
+  type-changed path; a symlink or submodule on either side; a change to a file Bazel reads while loading (`BUILD`, `BUILD.bazel`,
   `*.bzl`, `*.scl`, `MODULE.bazel`, the `*.MODULE.bazel` segments it can include,
   `MODULE.bazel.lock`, `WORKSPACE*`, `REPO.bazel`, `VENDOR.bazel`, `*bazelrc`, `.bazelversion`,
   `.bazelignore`, `.bazeliskrc`, `tools/bazel`, `*.BUILD`, `BUILD.*`, `*.patch`, `*.diff`); a

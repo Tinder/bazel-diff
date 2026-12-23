@@ -1,0 +1,26 @@
+# Makes the patches targets of the main repository.
+exports_files([
+    "patched.patch",
+    "unrelated.patch",
+])
+
+genrule(
+    name = "uses_patched",
+    srcs = ["@patched//:lib.txt"],
+    outs = ["uses_patched.out"],
+    cmd = "cp $< $@",
+)
+
+genrule(
+    name = "uses_unrelated",
+    srcs = ["@unrelated//:lib.txt"],
+    outs = ["uses_unrelated.out"],
+    cmd = "cp $< $@",
+)
+
+genrule(
+    name = "uses_wrapper",
+    srcs = ["@wrapper//:lib"],
+    outs = ["uses_wrapper.out"],
+    cmd = "cp $< $@",
+)

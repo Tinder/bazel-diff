@@ -102,6 +102,8 @@ pub fn configuration_fingerprint(
     hasher.update(b"stackSourcePaths=1\0");
     // Entries built before version-aware Bzlmod lowering can point at a sibling repository.
     hasher.update(b"resolvedModuleEdges=1\0");
+    // Entries built before this hold an edge to the repository that names a source file.
+    hasher.update(b"namedSourceFileEdges=1\0");
     hasher.update(format!("localArchiveBuildFile={LOCAL_ARCHIVE_BUILD_FILE_VERSION}\0").as_bytes());
     if !options.bazel.use_cquery
         && !options.bazel.fine_grained_external_repos.is_empty()

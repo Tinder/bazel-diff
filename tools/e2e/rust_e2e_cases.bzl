@@ -376,7 +376,15 @@ RUST_E2E_SUITES = [
                 "timeout": "moderate",
             },
             {
+                "name": "regressions::repositories_naming_source_files_change_independently",
+                "timeout": "moderate",
+            },
+            {
                 "name": "regressions::repository_attribute_naming_main_target_propagates",
+                "timeout": "moderate",
+            },
+            {
+                "name": "regressions::repository_attribute_naming_source_file_propagates",
                 "timeout": "moderate",
             },
             {

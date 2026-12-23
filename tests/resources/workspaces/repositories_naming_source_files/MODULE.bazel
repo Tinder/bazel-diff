@@ -1,0 +1,21 @@
+module(name = "repositories_naming_source_files")
+
+# The repositories come from one extension, so they share a mapping that holds all of them. Only
+# @wrapper uses another one: it aliases a target of @patched.
+archive = use_repo_rule("//:repos.bzl", "archive")
+
+archive(
+    name = "patched",
+    patch = "//:patched.patch",
+    version = "1",
+)
+
+archive(
+    name = "unrelated",
+    patch = "//:unrelated.patch",
+    version = "1",
+)
+
+wrapper = use_repo_rule("//:repos.bzl", "wrapper")
+
+wrapper(name = "wrapper")

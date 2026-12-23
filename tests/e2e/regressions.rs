@@ -307,6 +307,47 @@ fn repository_main_target_edges_keep_module_coupling() {
     }
 }
 
+/// An edit to a source file that a repository's definition names reaches the users of that
+/// repository, and of one whose mapping leads to it: `@wrapper` aliases a target of `@patched`.
+#[test]
+fn repository_attribute_naming_source_file_propagates() {
+    let first = copy_workspace("repositories_naming_source_files");
+    let second = copy_workspace("repositories_naming_source_files");
+    fs::write(second.path().join("patched.patch"), "after\n").unwrap();
+    for args in [&[][..], &["--excludeExternalTargets"][..]] {
+        let impacted = diff_workspaces(first.path(), second.path(), args);
+        for target in ["//:uses_patched", "//:uses_wrapper"] {
+            assert!(
+                contains_main(&impacted, target),
+                "{target} {args:?}: {impacted:?}"
+            );
+        }
+    }
+}
+
+/// Repositories that name source files stay independent of each other. `@patched` and `@unrelated`
+/// each name a file and share a mapping that holds both, and a new version of `@patched` does not
+/// impact the user of `@unrelated`.
+#[test]
+fn repositories_naming_source_files_change_independently() {
+    let first = copy_workspace("repositories_naming_source_files");
+    let second = copy_workspace("repositories_naming_source_files");
+    edit(&second.path().join("MODULE.bazel"), |text| {
+        text.replacen("version = \"1\"", "version = \"2\"", 1)
+    });
+    for args in [&[][..], &["--excludeExternalTargets"][..]] {
+        let impacted = diff_workspaces(first.path(), second.path(), args);
+        assert!(
+            contains_main(&impacted, "//:uses_patched"),
+            "{args:?}: {impacted:?}"
+        );
+        assert!(
+            !contains_main(&impacted, "//:uses_unrelated"),
+            "{args:?}: {impacted:?}"
+        );
+    }
+}
+
 /// A source edit behind a repository's main-target edge is derived under `--partialGraph`
 /// without a query: the repository node's recipe keeps the edge, so the derived file equals a
 /// full generation and still impacts the targets that reach it through `@x_checker` and `@tool`.

@@ -840,6 +840,7 @@ fn fingerprint_flags(
         ("cycleComponents".into(), "1".into()),
         ("stackSourcePaths".into(), "1".into()),
         ("resolvedModuleEdges".into(), "1".into()),
+        ("namedSourceFileEdges".into(), "1".into()),
         (
             "localArchiveBuildFile".into(),
             bazel_diff::cache::LOCAL_ARCHIVE_BUILD_FILE_VERSION.to_string(),
@@ -1842,6 +1843,7 @@ mod tests {
         assert_eq!(first_flags["fineGrainedHashExternalRepos"], "abc,maven");
         assert_eq!(first_flags["isolatedDependencyRoot"], "@a");
         assert_eq!(first_flags["resolvedModuleEdges"], "1");
+        assert_eq!(first_flags["namedSourceFileEdges"], "1");
         assert!(!first_flags.contains_key("configuredRoots"));
         assert_eq!(
             first_flags["labelOnlyModuleExtensions"],

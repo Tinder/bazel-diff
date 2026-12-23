@@ -821,7 +821,7 @@ impl BazelOptions {
         let mut supplier_hashes = BTreeMap::new();
         let mut toolchain_declarations = BTreeMap::new();
         if let Some(mut defs) = definitions.filter(|_| !no_roots) {
-            let main_nodes = MainNodes::new(&targets);
+            let main_nodes = MainNodes::new(&targets, self.use_cquery);
             let mut repos = defs.lower(
                 self,
                 &canonical_to_apparent,
@@ -4608,21 +4608,26 @@ fn materialize_repository_inputs(
 #[derive(Default)]
 struct MainNodes {
     all: HashSet<String>,
+    /// The source files that an edge can name: none under cquery, where `hash::rule_inputs`
+    /// drops an edge to a main-repository target, and none that the query printed in another
+    /// form than `//package:name`, which no edge would match.
     sources: HashSet<String>,
 }
 
 impl MainNodes {
-    fn new(targets: &[Target]) -> Self {
+    fn new(targets: &[Target], use_cquery: bool) -> Self {
         let mut nodes = Self::default();
         for target in targets {
-            let Some(name) = target_name(target)
-                .map(|name| main_repo_label_key(target_label(name)))
-                .filter(|name| name.starts_with("//") && !name.starts_with("//external:"))
-            else {
+            let Some(printed) = target_name(target) else {
                 continue;
             };
+            let name = main_repo_label_key(target_label(printed));
+            if !name.starts_with("//") || name.starts_with("//external:") {
+                continue;
+            }
             nodes.all.insert(name.to_owned());
-            if target.r#type == target::Discriminator::SourceFile {
+            if !use_cquery && target.r#type == target::Discriminator::SourceFile && printed == name
+            {
                 nodes.sources.insert(name.to_owned());
             }
         }
@@ -4729,10 +4734,12 @@ fn main_target_key(value: &str) -> Option<String> {
 /// node, directly or through other such repositories, depends on it too (second map, canonical
 /// names). Other mapping entries add no edge: everything else stays coupled as before.
 ///
-/// When the target is a source file, the other repositories depend on the file instead of the
-/// node that names it (first map). The file is all they need, and the node would pass on every
-/// other change of its definition. Patches, BUILD overlays and lock files are named so often that
-/// such edges join most repositories in cycles, which change together.
+/// When a repository names only source files, the other repositories depend on those files instead
+/// of its node (first map). The files are all they need, and the node would pass on every other
+/// change of its definition. Patches, BUILD overlays and lock files are named so often that such
+/// edges join most repositories in cycles, which change together. A repository that also names
+/// anything else keeps the edges to its node. That includes a file that is no node of the graph,
+/// whose content only the definition hash covers.
 fn main_target_edges(
     repositories: &[Repository],
     main: MainTargetEdges<'_>,
@@ -4741,14 +4748,22 @@ fn main_target_edges(
     BTreeMap<String, BTreeSet<String>>,
 ) {
     let mut targets = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut names_other_targets = HashSet::<&str>::new();
     for repository in repositories {
         let Some(canonical) = repository.canonical_name.as_deref() else {
             continue;
         };
-        let labels = attribute_main_repo_labels(&repository.attribute)
+        let mut labels = attribute_main_repo_labels(&repository.attribute)
             .filter_map(main_target_key)
-            .filter(|label| main.nodes.is_none_or(|nodes| nodes.all.contains(label)))
             .collect::<BTreeSet<_>>();
+        if let Some(nodes) = main.nodes {
+            if !labels.iter().all(|label| nodes.sources.contains(label)) {
+                names_other_targets.insert(canonical);
+            }
+            labels.retain(|label| nodes.all.contains(label));
+        } else {
+            names_other_targets.insert(canonical);
+        }
         if !labels.is_empty() {
             targets
                 .entry(canonical.to_owned())
@@ -4808,17 +4823,10 @@ fn main_target_edges(
     // there, and the edges toward one target never close a cycle: an extension's repositories
     // map their owner, which maps them back, and a hub's spokes map each other.
     let mut repositories = BTreeMap::<String, BTreeSet<String>>::new();
-    let mut reached_files = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut reached_files = BTreeMap::<&str, BTreeSet<&str>>::new();
     for (seed, labels) in &targets {
-        let files = labels
-            .iter()
-            .filter(|&label| {
-                main.nodes
-                    .is_some_and(|nodes| nodes.sources.contains(label))
-            })
-            .collect::<Vec<_>>();
-        let names_only_files = files.len() == labels.len();
         let seed = seed.as_str();
+        let names_only_files = !names_other_targets.contains(seed);
         let mut distance = HashMap::from([(seed, 0_usize)]);
         let mut reached = vec![false; groups.len()];
         let mut layer = vec![seed];
@@ -4844,13 +4852,11 @@ fn main_target_edges(
                         }
                         distance.insert(member, step);
                         next.push(member);
-                        if !files.is_empty() {
-                            reached_files
-                                .entry(member.to_owned())
-                                .or_default()
-                                .extend(files.iter().copied().cloned());
-                        }
                         if names_only_files {
+                            reached_files
+                                .entry(member)
+                                .or_default()
+                                .extend(labels.iter().map(String::as_str));
                             continue;
                         }
                         let edges = repositories.entry(member.to_owned()).or_default();
@@ -4866,6 +4872,13 @@ fn main_target_edges(
             layer = next;
         }
     }
+    let reached_files = reached_files
+        .into_iter()
+        .map(|(repository, files)| {
+            let files = files.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            (repository.to_owned(), files)
+        })
+        .collect::<Vec<_>>();
     for (repository, files) in reached_files {
         targets.entry(repository).or_default().extend(files);
     }
@@ -7567,10 +7580,10 @@ mod tests {
 
     #[test]
     fn main_nodes_tell_source_files_from_rules_and_generated_files() {
-        let source = Target {
+        let source = |name: &str| Target {
             r#type: target::Discriminator::SourceFile,
             source_file: buffa::MessageField::some(SourceFile {
-                name: "//pkg:dep.patch".into(),
+                name: name.into(),
                 ..Default::default()
             }),
             ..Default::default()
@@ -7584,44 +7597,56 @@ mod tests {
             }),
             ..Default::default()
         };
-        let nodes = MainNodes::new(&[
-            source,
+        let targets = [
+            source("//pkg:dep.patch"),
+            source("@@//pkg:other.patch"),
             generated,
             rule_target("//pkg:checker"),
             rule_target("@dep//:lib"),
             rule_target("//external:dep"),
-        ]);
+        ];
+        let nodes = MainNodes::new(&targets, false);
         assert_eq!(
             nodes.all,
             HashSet::from(
-                ["//pkg:dep.patch", "//pkg:checker.sh", "//pkg:checker"].map(str::to_owned)
+                [
+                    "//pkg:dep.patch",
+                    "//pkg:other.patch",
+                    "//pkg:checker.sh",
+                    "//pkg:checker"
+                ]
+                .map(str::to_owned)
             )
         );
         assert_eq!(nodes.sources, HashSet::from(["//pkg:dep.patch".to_owned()]));
+        assert_eq!(MainNodes::new(&targets, true).sources, HashSet::new());
     }
 
-    /// `patched` names a file and `checked` names a rule. A repository that maps either one needs
-    /// the edge to `checked`'s node, but only the file of `patched`.
+    /// `patched` names a file, `checked` names a rule, and `mixed` names a file and one that is no
+    /// node of the graph. A repository that maps them needs only the file of `patched`, and the
+    /// nodes of the other two.
     #[test]
     fn main_target_edges_reach_a_source_file_without_the_repository_naming_it() {
-        let repository = |canonical: &str, value: Option<&str>| Repository {
+        let repository = |canonical: &str, values: &[&str]| Repository {
             canonical_name: Some(canonical.to_owned()),
-            attribute: value
-                .into_iter()
+            attribute: values
+                .iter()
                 .map(|value| Attribute {
                     name: "target".into(),
                     r#type: attribute::Discriminator::Label,
-                    string_value: Some(value.to_owned()),
+                    string_value: Some((*value).to_owned()),
                     ..Default::default()
                 })
                 .collect(),
             ..Default::default()
         };
         let repositories = [
-            repository("patched+", Some("@@//:dep.patch")),
-            repository("checked+", Some("@@//:checker")),
-            repository("reader+", None),
-            repository("tool+", None),
+            repository("patched+", &["@@//:dep.patch"]),
+            repository("checked+", &["@@//:checker"]),
+            repository("mixed+", &["@@//:mixed.patch", "@@//:unlisted.patch"]),
+            repository("reader+", &[]),
+            repository("tool+", &[]),
+            repository("mixed_user+", &[]),
         ];
         let mapping = |canonicals: &[&str]| {
             canonicals
@@ -7632,10 +7657,11 @@ mod tests {
         let mappings = BTreeMap::from([
             ("reader+".to_owned(), mapping(&["patched+", "checked+"])),
             ("tool+".to_owned(), mapping(&["reader+"])),
+            ("mixed_user+".to_owned(), mapping(&["mixed+"])),
         ]);
         let nodes = MainNodes {
-            all: HashSet::from(["//:dep.patch", "//:checker"].map(str::to_owned)),
-            sources: HashSet::from(["//:dep.patch".to_owned()]),
+            all: HashSet::from(["//:dep.patch", "//:mixed.patch", "//:checker"].map(str::to_owned)),
+            sources: HashSet::from(["//:dep.patch", "//:mixed.patch"].map(str::to_owned)),
         };
         let (targets, repositories) = main_target_edges(
             &repositories,
@@ -7655,13 +7681,18 @@ mod tests {
             edges(&[
                 ("patched+", "//:dep.patch"),
                 ("checked+", "//:checker"),
+                ("mixed+", "//:mixed.patch"),
                 ("reader+", "//:dep.patch"),
                 ("tool+", "//:dep.patch"),
             ])
         );
         assert_eq!(
             repositories,
-            edges(&[("reader+", "checked+"), ("tool+", "reader+")])
+            edges(&[
+                ("reader+", "checked+"),
+                ("tool+", "reader+"),
+                ("mixed_user+", "mixed+"),
+            ])
         );
     }
 

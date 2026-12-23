@@ -892,9 +892,9 @@ A few inputs are normalized or extended on the way in:
   `go_sdk.nogo(nogo = "//...")` does for `@io_bazel_rules_nogo`, whose alias every Go rule
   depends on through `_nogo`. A repository whose repository mapping holds such a node, directly
   or through other such repositories, depends on it too, so a change to the target reaches the
-  Go rules of every module that maps `rules_go`. When the target is a source file, those
-  repositories depend on the file instead of the node, so they do not change with the rest of
-  that repository's definition. Only labels that are main-graph nodes count
+  Go rules of every module that maps `rules_go`. In ordinary query mode, when
+  a repository names only source files, the others depend on those files instead of its node, so
+  they change with the files but not with the rest of its definition. Only labels that are main-graph nodes count
   (package patterns such as `//pkg:__subpackages__` do not), and other mapping entries add no
   edge. A label a repository rule writes without receiving it as a whole attribute value is not
   seen.

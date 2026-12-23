@@ -4738,11 +4738,13 @@ fn main_target_key(value: &str) -> Option<String> {
 /// of its node (first map). The files are all they need, and the node would pass on every other
 /// change of its definition. Patches, BUILD overlays and lock files are named so often that such
 /// edges join most repositories in cycles, which change together. A repository that also names
-/// anything else keeps the edges to its node. That includes a file that is no node of the graph,
-/// whose content only the definition hash covers.
+/// anything else keeps the edges to its node. That includes a file in `workspace` that is no node
+/// of the graph, whose content only the definition hash covers. It does not include a label with
+/// nothing behind it, such as the `//visibility:private` that Bazel 8 reports for every repository.
 fn main_target_edges(
     repositories: &[Repository],
     main: MainTargetEdges<'_>,
+    workspace: &Path,
 ) -> (
     BTreeMap<String, BTreeSet<String>>,
     BTreeMap<String, BTreeSet<String>>,
@@ -4756,13 +4758,19 @@ fn main_target_edges(
         let mut labels = attribute_main_repo_labels(&repository.attribute)
             .filter_map(main_target_key)
             .collect::<BTreeSet<_>>();
-        if let Some(nodes) = main.nodes {
-            if !labels.iter().all(|label| nodes.sources.contains(label)) {
-                names_other_targets.insert(canonical);
-            }
-            labels.retain(|label| nodes.all.contains(label));
-        } else {
+        let names_only_files = main.nodes.is_some_and(|nodes| {
+            labels.iter().all(|label| {
+                nodes.sources.contains(label)
+                    || (!nodes.all.contains(label)
+                        && crate::hash::main_repo_path(label)
+                            .is_none_or(|path| !workspace.join(path).exists()))
+            })
+        });
+        if !names_only_files {
             names_other_targets.insert(canonical);
+        }
+        if let Some(nodes) = main.nodes {
+            labels.retain(|label| nodes.all.contains(label));
         }
         if !labels.is_empty() {
             targets
@@ -5066,7 +5074,8 @@ fn repository_rows<T>(
         }
     }
     let referenced: BTreeSet<_> = setup_inputs.values().flatten().collect();
-    let (main_targets, main_target_repositories) = main_target_edges(&repositories, main_targets);
+    let (main_targets, main_target_repositories) =
+        main_target_edges(&repositories, main_targets, workspace.path);
     let mut prepared_files = HashMap::new();
     let mut module_definitions = BTreeMap::new();
     let mut input_definitions = BTreeMap::<String, BTreeSet<String>>::new();
@@ -7491,6 +7500,7 @@ mod tests {
                 mappings: Some(&mappings),
                 nodes: Some(&nodes),
             },
+            Path::new(""),
         );
         assert_eq!(
             targets,
@@ -7570,6 +7580,7 @@ mod tests {
                 mappings: Some(&mappings),
                 nodes: Some(&nodes),
             },
+            Path::new(""),
         );
         let expected = [(hub, a), (b, a), ("tool+", hub)]
             .into_iter()
@@ -7624,9 +7635,11 @@ mod tests {
 
     /// `patched` names a file, `checked` names a rule, and `mixed` names a file and one that is no
     /// node of the graph. A repository that maps them needs only the file of `patched`, and the
-    /// nodes of the other two.
+    /// nodes of the other two. Bazel 8 also reports a visibility, which names nothing.
     #[test]
     fn main_target_edges_reach_a_source_file_without_the_repository_naming_it() {
+        let workspace = tempfile::tempdir().unwrap();
+        fs::write(workspace.path().join("unlisted.patch"), "").unwrap();
         let repository = |canonical: &str, values: &[&str]| Repository {
             canonical_name: Some(canonical.to_owned()),
             attribute: values
@@ -7641,7 +7654,7 @@ mod tests {
             ..Default::default()
         };
         let repositories = [
-            repository("patched+", &["@@//:dep.patch"]),
+            repository("patched+", &["@@//:dep.patch", "//visibility:private"]),
             repository("checked+", &["@@//:checker"]),
             repository("mixed+", &["@@//:mixed.patch", "@@//:unlisted.patch"]),
             repository("reader+", &[]),
@@ -7669,6 +7682,7 @@ mod tests {
                 mappings: Some(&mappings),
                 nodes: Some(&nodes),
             },
+            workspace.path(),
         );
         let edges = |pairs: &[(&str, &str)]| {
             pairs

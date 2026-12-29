@@ -821,17 +821,19 @@ impl BazelOptions {
         let mut supplier_hashes = BTreeMap::new();
         let mut toolchain_declarations = BTreeMap::new();
         if let Some(mut defs) = definitions.filter(|_| !no_roots) {
-            let main_nodes = targets
-                .iter()
-                .filter_map(target_name)
-                .map(|name| main_repo_label_key(target_label(name)))
-                .filter(|name| name.starts_with("//") && !name.starts_with("//external:"))
-                .map(str::to_owned)
-                .collect::<HashSet<_>>();
+            let main_nodes = (!self.use_cquery).then(|| {
+                targets
+                    .iter()
+                    .filter_map(target_name)
+                    .map(|name| main_repo_label_key(target_label(name)))
+                    .filter(|name| name.starts_with("//") && !name.starts_with("//external:"))
+                    .map(str::to_owned)
+                    .collect::<HashSet<_>>()
+            });
             let mut repos = defs.lower(
                 self,
                 &canonical_to_apparent,
-                Some(&main_nodes),
+                main_nodes.as_ref(),
                 std::convert::identity,
             );
             if let Some(mapping) = root_mapping
@@ -4426,8 +4428,9 @@ struct RepositoryDefinitions {
 }
 
 impl RepositoryDefinitions {
-    /// `main_nodes` are the main-repository targets of the query, when it has run; without
-    /// them, an edge is kept for every attribute value that names a single target.
+    /// `main_nodes` are the main-repository targets of the ordinary query, when it has run;
+    /// without them (in ordinary query mode), an edge is kept for every attribute value that
+    /// names a single target. Under `--useCquery`, main-target edges are disabled.
     fn lower<T>(
         &mut self,
         bazel: &BazelOptions,
@@ -4442,7 +4445,11 @@ impl RepositoryDefinitions {
                 edges: &self.module_edges,
                 mappings: &self.extensions.module_mappings,
                 main_targets: MainTargetEdges {
-                    mappings: Some(&self.extensions.answered_mappings),
+                    // Cquery evaluates external BUILD files and captures resolved edges directly;
+                    // `hash::rule_inputs` also drops non-`//external:` entries from synthetic
+                    // `rule_input` under cquery, so adding main-target edges there only injects
+                    // transitive `//external -> //external` fan-out.
+                    mappings: (!bazel.use_cquery).then_some(&self.extensions.answered_mappings),
                     nodes: main_nodes,
                 },
             },
@@ -4611,7 +4618,7 @@ fn materialize_repository_inputs(
 }
 
 /// Inputs for the edges from `//external:` nodes to the main-repository targets their
-/// repositories' definitions name (see `main_target_edges`).
+/// repositories' definitions name (see `main_target_edges`). `mappings: None` disables them.
 #[derive(Clone, Copy, Default)]
 struct MainTargetEdges<'a> {
     /// Repository mappings by canonical name; an extension's under its representative.
@@ -4708,7 +4715,8 @@ fn main_target_key(value: &str) -> Option<String> {
 /// main-repository target its attributes name (first map). A repository reaches another only
 /// through a label its repository mapping resolves, so a repository whose mapping holds such a
 /// node, directly or through other such repositories, depends on it too (second map, canonical
-/// names). Other mapping entries add no edge: everything else stays coupled as before.
+/// names). Other mapping entries add no edge: everything else stays coupled as before. When
+/// `main.mappings` is `None` (cquery mode), no edges are added.
 fn main_target_edges(
     repositories: &[Repository],
     main: MainTargetEdges<'_>,
@@ -4716,6 +4724,9 @@ fn main_target_edges(
     BTreeMap<String, BTreeSet<String>>,
     BTreeMap<String, BTreeSet<String>>,
 ) {
+    let Some(mappings) = main.mappings else {
+        return (BTreeMap::new(), BTreeMap::new());
+    };
     let mut targets = BTreeMap::<String, BTreeSet<String>>::new();
     for repository in repositories {
         let Some(canonical) = repository.canonical_name.as_deref() else {
@@ -4732,9 +4743,9 @@ fn main_target_edges(
                 .extend(labels);
         }
     }
-    let Some(mappings) = main.mappings.filter(|_| !targets.is_empty()) else {
+    if targets.is_empty() {
         return (targets, BTreeMap::new());
-    };
+    }
     // Every repository of one extension shares the mapping of the representative Bazel was
     // asked about.
     let extension_mappings: HashMap<&str, &RepoMapping> = mappings
@@ -7511,6 +7522,24 @@ mod tests {
             .map(|(from, to)| (from.to_owned(), BTreeSet::from([to.to_owned()])))
             .collect::<BTreeMap<_, _>>();
         assert_eq!(repositories, expected);
+    }
+
+    #[test]
+    fn main_target_edges_skipped_when_disabled() {
+        let repo = Repository {
+            canonical_name: Some("rules_go++go_sdk+io_bazel_rules_nogo".into()),
+            attribute: vec![Attribute {
+                name: "nogo".into(),
+                r#type: attribute::Discriminator::String,
+                string_value: Some("@@//go/nogo:nogo".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            main_target_edges(&[repo], MainTargetEdges::default()),
+            (BTreeMap::new(), BTreeMap::new())
+        );
     }
 
     #[test]

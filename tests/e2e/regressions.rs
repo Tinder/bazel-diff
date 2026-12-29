@@ -270,6 +270,7 @@ fn repository_attribute_naming_main_target_propagates() {
         &[][..],
         &["--excludeExternalTargets"][..],
         &["--labelOnlyModuleExtensions", "@rules_x//:sdk.bzl%sdk"][..],
+        &["--useCquery"][..],
     ] {
         let impacted = diff_workspaces(first.path(), second.path(), args);
         for target in ["//checker:checker", "//:direct", "//:via_tool"] {
@@ -283,6 +284,52 @@ fn repository_attribute_naming_main_target_propagates() {
             "{args:?}: {impacted:?}"
         );
     }
+
+    // Ordinary query connects //external:rules_x to x_checker so external consumers see the
+    // main-repo target; under --useCquery, configured targets already carry the resolved alias
+    // edge directly, so //external:rules_x must not receive that stand-in edge.
+    let output = tempfile::tempdir().unwrap();
+    let query_edges = output.path().join("query-edges.json");
+    assert!(generate(
+        first.path(),
+        &output.path().join("query.json"),
+        &[
+            "--labelOnlyModuleExtensions",
+            "@rules_x//:sdk.bzl%sdk",
+            "--depEdgesFile",
+            query_edges.to_str().unwrap(),
+        ],
+    )
+    .status
+    .success());
+    assert!(
+        dep_edges(&query_edges)["//external:rules_x"]
+            .iter()
+            .any(|edge| edge.contains("x_checker")),
+        "expected main-target stand-in edge on //external:rules_x in query mode"
+    );
+
+    let cquery_edges = output.path().join("cquery-edges.json");
+    assert!(generate(
+        first.path(),
+        &output.path().join("cquery.json"),
+        &[
+            "--useCquery",
+            "--depEdgesFile",
+            cquery_edges.to_str().unwrap()
+        ],
+    )
+    .status
+    .success());
+    let edges = dep_edges(&cquery_edges);
+    assert!(edges["//external:tool"].contains("//external:rules_x"));
+    assert!(
+        edges
+            .get("//external:rules_x")
+            .is_none_or(|deps| !deps.iter().any(|edge| edge.contains("x_checker"))),
+        "unexpected main-target stand-in edge on //external:rules_x in cquery mode: {:?}",
+        edges.get("//external:rules_x")
+    );
 }
 
 /// The edges toward the main-repository target replace none of the existing coupling: a change

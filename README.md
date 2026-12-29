@@ -1334,7 +1334,8 @@ A few inputs are normalized or extended on the way in:
   Go rules of every module that maps `rules_go`. Only labels that are main-graph nodes count
   (package patterns such as `//pkg:__subpackages__` do not), and other mapping entries add no
   edge. A label a repository rule writes without receiving it as a whole attribute value is not
-  seen.
+  seen. Under `--useCquery`, these synthetic repository edges are not added: the default
+  `deps(//...:all-targets)` query already returns resolved dependencies through external targets.
   An attribute that names a workspace path absolutely (a crate or Go module built from a directory
   in the workspace, a `file://%workspace%` registry URL) is hashed relative to the workspace, so
   identical checkouts at different paths hash the same.

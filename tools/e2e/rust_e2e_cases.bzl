@@ -352,6 +352,10 @@ RUST_E2E_SUITES = [
                 "timeout": "moderate",
             },
             {
+                "name": "regressions::module_change_ignores_unloadable_unreferenced_external_packages",
+                "timeout": "moderate",
+            },
+            {
                 "name": "regressions::module_comment_and_lock_reformat_are_noops",
                 "timeout": "moderate",
             },

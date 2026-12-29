@@ -226,14 +226,12 @@ fn visit_module_overlay(
     if repos.is_empty() {
         return;
     }
-    let expression = format!(
-        "rdeps(//..., {})",
-        repos
-            .iter()
-            .map(|repo| format!("@@{repo}//..."))
-            .collect::<Vec<_>>()
-            .join(" + ")
-    );
+    let rdeps_pattern = repos
+        .iter()
+        .map(|repo| regex::escape(repo))
+        .collect::<Vec<_>>()
+        .join("|");
+    let expression = format!("rdeps(//..., filter(\"^@@?({rdeps_pattern})//\", deps(//...)))");
     match query(&expression) {
         Ok(targets) if to.configured_roots.is_some() => {
             let dependency_roots: HashSet<_> = targets
@@ -536,7 +534,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             expression,
-            "rdeps(//..., @@rules_go+0.49.0//... + @@rules_go+0.50.1//...)"
+            r#"rdeps(//..., filter("^@@?(rules_go\+0\.49\.0|rules_go\+0\.50\.1)//", deps(//...)))"#
         );
         assert!(impacted.contains("//app:one"));
         assert!(impacted.contains("//app:two"));

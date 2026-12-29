@@ -20,12 +20,21 @@
 //! serve cache fingerprint: entries of the two modes are never compared with one another.
 //!
 //! [`classify`] decides when a derivation is allowed. It is deliberately conservative: anything
-//! other than a content change to a regular file (an added, deleted or renamed path, a mode
-//! change to or from a symlink or submodule), a change to a file Bazel reads while *loading*
+//! other than a content change to, or the addition or deletion of, a regular file (a renamed
+//! path, a mode change to or from a symlink or submodule), a change to a file Bazel reads while *loading*
 //! the graph (`BUILD`, `.bzl`, `MODULE.bazel`, `WORKSPACE`, `.bazelrc`, ...), a file a module
 //! or workspace file names by label (lock files a module extension consumes), a seed file, or a
 //! path matching a user-supplied `--partialGraphRebuildPattern` falls back to a full generation.
 //! A fallback costs speed, never correctness.
+//!
+//! An added or deleted file changes the graph only if its own package declares it: by naming
+//! it, through `exports_files`, or through a `glob`, which never reaches past the package. The
+//! classifier therefore lists each such file's package ([`owning_package`]), and `serve` loads
+//! those packages with `bazel query '//pkg:*'` at both revisions before deriving: identical
+//! targets mean an identical graph, anything else falls back to a full generation. That costs
+//! two checkouts and a query that loads only those packages, instead of the whole graph.
+//! `generate-hashes` hashes the working tree and has no base checkout to probe, so it still
+//! falls back.
 
 use crate::bazel::{attribute_main_repo_labels, target_label};
 use crate::components::{component_digest, member_digest, Completion, Components, Visit};
@@ -943,11 +952,15 @@ fn glob_match(pattern: &[u8], subject: &[u8]) -> bool {
 /// What the classifier concluded about a revision pair.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Classification {
-    /// Every changed path is a content change to a regular file; the labels are the source
-    /// targets those paths map to, and `unmatched` the changed paths no target reads.
+    /// Every changed path is a content change to a regular file, or an added or deleted regular
+    /// file; the labels are the source targets those paths map to, and `unmatched` the changed
+    /// paths no target reads. A file only reaches the graph through a glob in the package that
+    /// holds it, so the derivation holds if each of `probe_packages` loads the same targets at
+    /// both revisions; the caller checks that with Bazel (see [`owning_package`]).
     Derivable {
         changed_sources: Vec<String>,
         unmatched_paths: Vec<String>,
+        probe_packages: BTreeSet<String>,
     },
     /// The graph may have changed; `reason` names the first path that forced the decision.
     Rebuild { reason: String },
@@ -985,38 +998,47 @@ pub fn classify(inputs: &ClassifyInputs<'_>) -> Classification {
         .collect::<BTreeSet<_>>();
     let mut changed_sources = Vec::new();
     let mut unmatched_paths = Vec::new();
+    let mut probe_packages = BTreeSet::new();
     for entry in inputs.diff {
         let path = entry.path.as_str();
-        if entry.status != 'M' {
+        let regular = match entry.status {
+            'M' => is_regular_mode(&entry.old_mode) && is_regular_mode(&entry.new_mode),
+            'A' => is_regular_mode(&entry.new_mode),
+            'D' => is_regular_mode(&entry.old_mode),
+            _ => {
+                return rebuild(format!(
+                    "{path} was {} (status {})",
+                    match entry.status {
+                        'T' => "type-changed",
+                        'R' => "renamed",
+                        'C' => "copied",
+                        _ => "changed",
+                    },
+                    entry.status
+                ))
+            }
+        };
+        if !regular {
             return rebuild(format!(
-                "{path} was {} (status {})",
-                match entry.status {
-                    'A' => "added",
-                    'D' => "deleted",
-                    'T' => "type-changed",
-                    'R' => "renamed",
-                    'C' => "copied",
-                    _ => "changed",
-                },
-                entry.status
+                "{path} is not a regular file (status {}, modes {} -> {})",
+                entry.status, entry.old_mode, entry.new_mode
             ));
         }
-        if !is_regular_mode(&entry.old_mode) || !is_regular_mode(&entry.new_mode) {
-            return rebuild(format!(
-                "{path} is not a regular file on both sides (modes {} -> {})",
-                entry.old_mode, entry.new_mode
-            ));
-        }
+        let verb = match entry.status {
+            'A' => "added",
+            'D' => "deleted",
+            _ => "changed",
+        };
         if is_graph_defining_path(path) {
-            return rebuild(format!("graph-defining file {path} changed"));
+            return rebuild(format!("graph-defining file {path} {verb}"));
         }
         if inputs.module_referenced.contains(path) {
             return rebuild(format!(
-                "{path} is named by a module or workspace file and changed"
+                "{path} is named by a module or workspace file and {verb}"
             ));
         }
         if seeds.contains(path) {
-            return rebuild(format!("seed file {path} changed"));
+            return rebuild(format!("seed file {path} {verb}"));
         }
         if let Some(input) = recipes
             .load_inputs
@@ -1024,7 +1046,7 @@ pub fn classify(inputs: &ClassifyInputs<'_>) -> Classification {
             .find(|input| path == input.as_str() || path.starts_with(&format!("{input}/")))
         {
             return rebuild(format!(
-                "{path} is read while loading the graph (under {input}) and changed"
+                "{path} is read while loading the graph (under {input}) and {verb}"
             ));
         }
         if let Some(glob) = inputs
@@ -1033,6 +1055,9 @@ pub fn classify(inputs: &ClassifyInputs<'_>) -> Classification {
             .find(|glob| glob.matches(path))
         {
             return rebuild(format!("{path} matches rebuild pattern {}", glob.pattern()));
+        }
+        if entry.status != 'M' {
+            probe_packages.extend(owning_package(inputs.tree, path));
         }
         let labels = source_labels_for_path(&inputs.base.hashes, path);
         if labels.is_empty() {
@@ -1044,11 +1069,37 @@ pub fn classify(inputs: &ClassifyInputs<'_>) -> Classification {
     Classification::Derivable {
         changed_sources,
         unmatched_paths,
+        probe_packages,
     }
 }
 
 fn is_regular_mode(mode: &str) -> bool {
     matches!(mode, "100644" | "100664" | "100755")
+}
+
+/// The main-repository package `path` belongs to in `tree`: its nearest enclosing directory
+/// with a `BUILD` or `BUILD.bazel` file (`""` for the root package), or `None` when there is
+/// none, in which case no target can read it. `BUILD` files are graph-defining, so the
+/// package is the same at both revisions of a derivable pair.
+pub fn owning_package(tree: &TreeIndex, path: &str) -> Option<String> {
+    let mut directory = path;
+    loop {
+        directory = directory.rsplit_once('/').map_or("", |(parent, _)| parent);
+        let prefix = if directory.is_empty() {
+            String::new()
+        } else {
+            format!("{directory}/")
+        };
+        if ["BUILD", "BUILD.bazel"]
+            .iter()
+            .any(|name| tree.get(&format!("{prefix}{name}")).is_some())
+        {
+            return Some(directory.to_owned());
+        }
+        if directory.is_empty() {
+            return None;
+        }
+    }
 }
 
 /// The source targets whose content a change to `path` reaches: the label naming the path
@@ -1732,6 +1783,7 @@ mod tests {
             Classification::Derivable {
                 changed_sources: vec!["//pkg:a.txt".into()],
                 unmatched_paths: vec!["README.md".into()],
+                probe_packages: BTreeSet::new(),
             }
         );
         assert_eq!(
@@ -1739,6 +1791,7 @@ mod tests {
             Classification::Derivable {
                 changed_sources: vec![],
                 unmatched_paths: vec![],
+                probe_packages: BTreeSet::new(),
             }
         );
         assert_eq!(
@@ -1750,6 +1803,7 @@ mod tests {
             Classification::Derivable {
                 changed_sources: vec!["//pkg:a.txt".into()],
                 unmatched_paths: vec![],
+                probe_packages: BTreeSet::new(),
             },
             "an executable-bit flip is a content change the recipe captures"
         );
@@ -1760,18 +1814,16 @@ mod tests {
             Classification::Rebuild { reason } => reason,
             other @ Classification::Derivable { .. } => panic!("expected a rebuild, got {other:?}"),
         };
+        assert!(
+            reason(&[entry("pkg/new", 'A', "000000", "120000")], tree_ref, base)
+                .contains("not a regular file")
+        );
         assert!(reason(
-            &[entry("pkg/new.txt", 'A', "000000", "100644")],
+            &[entry("pkg/BUILD", 'D', "100644", "000000")],
             tree_ref,
             base
         )
-        .contains("added"));
-        assert!(reason(
-            &[entry("pkg/a.txt", 'D', "100644", "000000")],
-            tree_ref,
-            base
-        )
-        .contains("deleted"));
+        .contains("graph-defining file pkg/BUILD deleted"));
         assert!(reason(
             &[entry("pkg/a.txt", 'T', "100644", "120000")],
             tree_ref,
@@ -1832,6 +1884,71 @@ mod tests {
             classify_with(&[modified("pkg/a.txt")], &harmless_link, base),
             Classification::Derivable { .. }
         ));
+    }
+
+    #[test]
+    fn classifier_probes_the_packages_of_added_and_deleted_files() {
+        let base = base(
+            &[("//pkg:a.txt", "SourceFile"), ("//pkg:data", "SourceFile")],
+            true,
+        );
+        let index = tree(&[
+            ("100644", "b", "BUILD.bazel"),
+            ("100644", "b", "pkg/BUILD"),
+            ("100644", "a", "pkg/a.txt"),
+            ("100644", "n", "pkg/data/deep/new.txt"),
+            ("100644", "c", "pkg/sub/BUILD.bazel"),
+        ]);
+        let added = |path: &str| entry(path, 'A', "000000", "100644");
+        let deleted = |path: &str| entry(path, 'D', "100644", "000000");
+        assert_eq!(
+            classify_with(
+                &[
+                    added("pkg/data/deep/new.txt"),
+                    deleted("pkg/sub/gone.txt"),
+                    added("top.md"),
+                ],
+                &index,
+                &base
+            ),
+            Classification::Derivable {
+                changed_sources: vec!["//pkg:data".into()],
+                unmatched_paths: vec!["pkg/sub/gone.txt".into(), "top.md".into()],
+                probe_packages: BTreeSet::from([String::new(), "pkg".into(), "pkg/sub".into()]),
+            },
+            "an added file under a directory source target changes it; each file's package is probed"
+        );
+        let unpackaged = tree(&[("100644", "a", "docs/a.md")]);
+        assert_eq!(
+            classify_with(&[added("docs/b.md")], &unpackaged, &base),
+            Classification::Derivable {
+                changed_sources: vec![],
+                unmatched_paths: vec!["docs/b.md".into()],
+                probe_packages: BTreeSet::new(),
+            },
+            "a file outside every package needs no probe"
+        );
+        for (diff, expected) in [
+            (
+                added("pkg/BUILD.bazel"),
+                "graph-defining file pkg/BUILD.bazel added",
+            ),
+            (added("seed.txt"), "seed file seed.txt added"),
+            (
+                deleted("requirements.txt"),
+                "named by a module or workspace file and deleted",
+            ),
+            (added("deps/new.lock"), "rebuild pattern *.lock"),
+        ] {
+            match classify_with(&[diff], &index, &base) {
+                Classification::Rebuild { reason } => {
+                    assert!(reason.contains(expected), "{reason}");
+                }
+                other @ Classification::Derivable { .. } => {
+                    panic!("expected a rebuild naming {expected:?}, got {other:?}")
+                }
+            }
+        }
     }
 }
 

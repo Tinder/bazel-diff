@@ -1,4 +1,4 @@
-use crate::bazel::BazelOptions;
+use crate::bazel::{target_name, BazelOptions};
 use crate::cache;
 use crate::cancel::{Cancellation, CANCELLED};
 use crate::container_credentials::ContainerCredentials;
@@ -7,6 +7,7 @@ use crate::hash::{elapsed_millis, generate_hashes_timed, GenerationTimings, Hash
 use crate::model::{filter_and_sort_labels, hash_file_distances, HashFileData};
 use crate::module_graph::{bzlmod_enabled_for, impacted_with_module_changes};
 use crate::partial::{self, Classification, Glob, TreeIndex, TreeKind};
+use crate::proto::blaze_query::Target;
 use crate::web_identity::{CredentialSessions, WebIdentitySessions};
 use anyhow::{anyhow, bail, Context, Result};
 use flate2::read::GzDecoder;
@@ -1947,6 +1948,11 @@ struct PartialProfile {
     classify_millis: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     derive_millis: Option<u64>,
+    /// Packages loaded at both revisions because an added or deleted file falls in them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    probe_packages: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    probe_millis: Option<u64>,
 }
 
 /// Outcome of one cache lookup: the data, whether it was served from a cache tier, and where the
@@ -2131,11 +2137,25 @@ fn retrieve_hashes_locked(
             )),
         };
         partial_profile.classify_millis = Some(elapsed_millis(classify_started));
+        let outcome = outcome.and_then(|(classification, base_sha)| match &classification {
+            Classification::Derivable { probe_packages, .. } if !probe_packages.is_empty() => {
+                let probe_started = Instant::now();
+                let changed = probe_packages_changed(state, &base_sha, sha, probe_packages);
+                partial_profile.probe_packages = Some(probe_packages.len());
+                partial_profile.probe_millis = Some(elapsed_millis(probe_started));
+                Ok(match changed? {
+                    Some(reason) => (Classification::Rebuild { reason }, base_sha),
+                    None => (classification, base_sha),
+                })
+            }
+            _ => Ok((classification, base_sha)),
+        });
         match outcome {
             Ok((
                 Classification::Derivable {
                     changed_sources,
                     unmatched_paths,
+                    probe_packages,
                 },
                 base_sha,
             )) => {
@@ -2144,9 +2164,10 @@ fn retrieve_hashes_locked(
                 match partial::derive(base_data, tree) {
                     Ok(data) => {
                         eprintln!(
-                            "[Info] partial graph: derived {sha} from {base_sha}: {} changed source targets, {} changed paths outside the graph, {} targets",
+                            "[Info] partial graph: derived {sha} from {base_sha}: {} changed source targets, {} changed paths outside the graph, {} probed packages, {} targets",
                             changed_sources.len(),
                             unmatched_paths.len(),
+                            probe_packages.len(),
                             data.hashes.len()
                         );
                         partial_profile.mode = Some("derived");
@@ -2541,6 +2562,37 @@ fn classify_revisions(
             rebuild_patterns: &state.config.partial_graph_rebuild_patterns,
         },
     )
+}
+
+/// Loads `packages` at `base_sha` and at `sha` and compares their targets. An added or deleted
+/// file reaches the graph only through its own package (a glob, or a label naming it), so equal
+/// targets mean the graph is unchanged. `Some(reason)` when they differ. Leaves `sha` checked out.
+fn probe_packages_changed(
+    state: &State,
+    base_sha: &str,
+    sha: &str,
+    packages: &BTreeSet<String>,
+) -> Result<Option<String>> {
+    let expression = packages
+        .iter()
+        .map(|package| format!("//{package}:*"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    let bazel = state.bazel_options();
+    let load = |revision: &str| -> Result<Vec<Target>> {
+        checkout(state, revision)?;
+        let mut targets = bazel
+            .query(&expression, false)
+            .with_context(|| format!("package probe {expression} at {revision} failed"))?;
+        targets.sort_by(|left, right| target_name(left).cmp(&target_name(right)));
+        Ok(targets)
+    };
+    if load(base_sha)? == load(sha)? {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "an added or deleted file changes the targets of {expression}"
+    )))
 }
 
 fn checkout(state: &State, sha: &str) -> Result<()> {

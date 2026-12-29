@@ -1040,9 +1040,18 @@ fn partial_graph_hashes(
                     };
                     match git::classify_revisions(&git, base_tree, &tree_id, &base, &tree, &policy)
                     {
+                        // Probing a package needs the base revision checked out, which
+                        // generate-hashes does not do; serve probes.
+                        Ok(Classification::Derivable { probe_packages, .. })
+                            if !probe_packages.is_empty() =>
+                        {
+                            "an added or deleted file needs a package probe, which only serve runs"
+                                .to_owned()
+                        }
                         Ok(Classification::Derivable {
                             changed_sources,
                             unmatched_paths,
+                            ..
                         }) => match partial::derive(&base, &tree) {
                             Ok(data) => {
                                 eprintln!(

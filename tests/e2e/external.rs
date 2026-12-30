@@ -32,12 +32,20 @@ fn fine_grained_workspace_external_repo() {
     );
 }
 
+// These golden sets isolate the Maven lockfile change. Discovering all registered
+// toolchains also pulls in platform-specific dependencies on Bazel 9.4+.
+const BZLMOD_MAVEN_QUERY_ARGS: &[&str] = &[
+    "--fineGrainedHashExternalRepos",
+    "@bazel_diff_maven",
+    "--useModShowToolchains=false",
+];
+
 #[test]
 fn fine_grained_bzlmod_repo() {
     zipped_golden_case(
         "fine-grained-hash-bzlmod-test-1.zip",
         "fine-grained-hash-bzlmod-test-2.zip",
-        &["--fineGrainedHashExternalRepos", "@bazel_diff_maven"],
+        BZLMOD_MAVEN_QUERY_ARGS,
         "fine-grained-hash-bzlmod-test-impacted-targets.txt",
     );
 }
@@ -66,7 +74,7 @@ fn bzlmod_transitive_deps_query() {
     zipped_golden_case(
         "bzlmod-transitive-test-1.zip",
         "bzlmod-transitive-test-2.zip",
-        &["--fineGrainedHashExternalRepos", "@bazel_diff_maven"],
+        BZLMOD_MAVEN_QUERY_ARGS,
         "bzlmod-transitive-test-impacted-targets.txt",
     );
 }

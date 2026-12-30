@@ -165,6 +165,17 @@ struct HashingArgs {
     )]
     follow_aliases_out_of_fine_grained_repos: bool,
 
+    /// Discover registered toolchains with `bazel mod show_toolchains` during fine-grained external hashing. Disabling this can miss changes to toolchain inputs or registration order.
+    #[arg(
+        long = "useModShowToolchains",
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value_t = true
+    )]
+    use_mod_show_toolchains: bool,
+
     #[arg(
         long = "useCquery",
         action = ArgAction::Set,
@@ -731,6 +742,7 @@ fn bazel_options(args: &HashingArgs, verbose: bool) -> Result<BazelOptions> {
         label_only_module_extensions: args.label_only_module_extensions.iter().cloned().collect(),
         isolated_dependency_root: args.isolated_dependency_root.clone(),
         follow_alias_inputs: args.follow_aliases_out_of_fine_grained_repos,
+        use_mod_show_toolchains: args.use_mod_show_toolchains,
         exclude_external_targets: args.exclude_external_targets,
         exclude_targets_query: args.exclude_targets_query.clone(),
         no_bazelrc: false,
@@ -845,15 +857,17 @@ fn fingerprint_flags(
             bazel_diff::cache::LOCAL_ARCHIVE_BUILD_FILE_VERSION.to_string(),
         ),
     ]);
-    if !args.use_cquery
-        && !fine_grained_repos.is_empty()
-        && args.isolated_dependency_root.is_none()
-        && args.follow_aliases_out_of_fine_grained_repos
+    if !args.use_cquery && !fine_grained_repos.is_empty() && args.isolated_dependency_root.is_none()
     {
-        flags.insert(
-            "fineAliasInputs".into(),
-            bazel_diff::cache::FINE_ALIAS_INPUTS_VERSION.to_string(),
-        );
+        if args.follow_aliases_out_of_fine_grained_repos {
+            flags.insert(
+                "fineAliasInputs".into(),
+                bazel_diff::cache::FINE_ALIAS_INPUTS_VERSION.to_string(),
+            );
+        }
+        if !args.use_mod_show_toolchains {
+            flags.insert("useModShowToolchains".into(), "false".into());
+        }
     }
     if let Some(expr) = args.root_expression()? {
         flags.insert("cqueryRootExpression".into(), expr);
@@ -1114,6 +1128,7 @@ fn get_bazel_options(args: &GetImpactedTargetsArgs, verbose: bool) -> BazelOptio
         label_only_module_extensions: BTreeSet::new(),
         isolated_dependency_root: None,
         follow_alias_inputs: true,
+        use_mod_show_toolchains: true,
         exclude_external_targets: false,
         exclude_targets_query: None,
         no_bazelrc: args.no_bazelrc,
@@ -1478,6 +1493,7 @@ fn normalize_argument(argument: String) -> String {
         "-sh" => "--startingHashes".to_owned(),
         "-fh" => "--finalHashes".to_owned(),
         "--no-useCquery" => "--useCquery=false".to_owned(),
+        "--no-useModShowToolchains" => "--useModShowToolchains=false".to_owned(),
         "--no-keep_going" => "--keep_going=false".to_owned(),
         "--no-includeTargetType" => "--includeTargetType=false".to_owned(),
         "--no-excludeExternalTargets" => "--excludeExternalTargets=false".to_owned(),
@@ -1569,6 +1585,7 @@ mod tests {
             label_only_module_extensions: Vec::new(),
             isolated_dependency_root: None,
             follow_aliases_out_of_fine_grained_repos: true,
+            use_mod_show_toolchains: true,
             use_cquery: false,
             cquery_expression: None,
             cquery_root_expression: None,
@@ -1640,6 +1657,26 @@ mod tests {
         assert!(!args.hashing.keep_going);
         assert!(!args.include_target_type);
         assert!(!args.hashing.exclude_external_targets);
+    }
+
+    #[test]
+    fn mod_show_toolchains_is_enabled_by_default() {
+        for (flag, expected) in [
+            (None, true),
+            (Some("--useModShowToolchains"), true),
+            (Some("--useModShowToolchains=true"), true),
+            (Some("--useModShowToolchains=false"), false),
+            (Some("--no-useModShowToolchains"), false),
+        ] {
+            let mut argv = vec!["bazel-diff", "generate-hashes", "-w", "."];
+            argv.extend(flag);
+            argv.push("hashes.json");
+            let Commands::GenerateHashes { args, .. } = parse(&argv).command else {
+                panic!("expected generate-hashes");
+            };
+            let options = bazel_options(&args.hashing, false).unwrap();
+            assert_eq!(options.use_mod_show_toolchains, expected, "{flag:?}");
+        }
     }
 
     #[test]
@@ -1866,6 +1903,10 @@ mod tests {
             file_flags["fineAliasInputs"],
             bazel_diff::cache::FINE_ALIAS_INPUTS_VERSION.to_string()
         );
+        assert!(!file_flags.contains_key("useModShowToolchains"));
+        file_only.use_mod_show_toolchains = false;
+        let disabled = fingerprint_flags(&file_only, false, &[]).unwrap();
+        assert_eq!(disabled["useModShowToolchains"], "false");
         let mut rooted = hashing_args(directory.path());
         rooted.use_cquery = true;
         rooted.cquery_root_expression = Some("//app:lib".to_owned());

@@ -2473,6 +2473,41 @@ genrule(name = "normal", srcs = ["@app//:lib"], outs = ["normal.txt"], cmd = "ca
     assert!(selected.contains("//:normal"), "{selected:?}");
 }
 
+#[test]
+fn mod_show_toolchains_controls_registered_toolchain_edges() {
+    if !supports_mod_show_repo() {
+        return;
+    }
+    let workspace = copy_workspace("extension_toolchain_through_owner");
+    let supported = has_module_registrations(workspace.path());
+    let output = tempfile::tempdir().unwrap();
+    for enabled in [true, false] {
+        let flag = format!("--useModShowToolchains={enabled}");
+        let edges = output.path().join(format!("edges-{enabled}.json"));
+        let hashes = output.path().join(format!("hashes-{enabled}.json"));
+        let args = [
+            "--fineGrainedHashExternalRepos=@app",
+            &flag,
+            "--depEdgesFile",
+            edges.to_str().unwrap(),
+        ];
+        assert!(
+            generate(workspace.path(), &hashes, &args).status.success(),
+            "{flag}"
+        );
+
+        let mut expected = BTreeSet::from(["//external:ext".to_owned()]);
+        if enabled && supported {
+            expected.extend([
+                "//external:ext++tools+tc".to_owned(),
+                "@@ext++tools+tc//:impl".to_owned(),
+                "@@ext++tools+tc//:tc".to_owned(),
+            ]);
+        }
+        assert_eq!(dep_edges(&edges)["@app//:lib"], expected, "{flag}");
+    }
+}
+
 // The generated @app resolves a toolchain also produced by its extension. An
 // ordinary query omits the resolved implementation. Exercise direct, aliased
 // and canonical registrations, and a sibling read through an ordinary label.

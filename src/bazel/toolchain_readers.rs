@@ -692,6 +692,9 @@ impl BazelOptions {
         version: BazelVersion,
         mapping: &HashMap<String, String>,
     ) -> Result<Option<RegisteredToolchains>> {
+        if !self.use_mod_show_toolchains {
+            return Ok(None);
+        }
         // An rc filter can hide registered toolchains even when this command succeeds.
         // Clear only its display filter. Bazel rejects a second invocation policy.
         let output = self.run_capture(&[

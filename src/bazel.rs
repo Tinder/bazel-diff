@@ -72,6 +72,8 @@ pub struct BazelOptions {
     /// consumers. When false, such a destination is hashed through its repository definition,
     /// the same fallback a failed alias discovery uses under `--keep_going`.
     pub follow_alias_inputs: bool,
+    /// Discover MODULE registrations with `bazel mod show_toolchains` during fine-grained hashing.
+    pub use_mod_show_toolchains: bool,
     pub exclude_external_targets: bool,
     pub exclude_targets_query: Option<String>,
     pub no_bazelrc: bool,
@@ -7824,6 +7826,7 @@ mod tests {
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
+            use_mod_show_toolchains: true,
             exclude_external_targets: false,
             exclude_targets_query: None,
             no_bazelrc: false,
@@ -8798,6 +8801,7 @@ mod tests {
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
+            use_mod_show_toolchains: true,
             exclude_external_targets: false,
             exclude_targets_query: None,
             no_bazelrc: false,
@@ -8829,6 +8833,7 @@ mod tests {
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
+            use_mod_show_toolchains: true,
             exclude_external_targets: false,
             exclude_targets_query: Some("attr(tags, manual, //...)".into()),
             no_bazelrc: false,
@@ -8879,6 +8884,7 @@ mod tests {
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
+            use_mod_show_toolchains: true,
             exclude_external_targets: true,
             exclude_targets_query: None,
             no_bazelrc: false,
@@ -8968,6 +8974,7 @@ mod tests {
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
+            use_mod_show_toolchains: true,
             exclude_external_targets: false,
             exclude_targets_query: None,
             no_bazelrc: false,
@@ -9545,6 +9552,7 @@ exit 1
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
+            use_mod_show_toolchains: true,
             exclude_external_targets: true,
             exclude_targets_query: None,
             no_bazelrc: false,
@@ -9754,6 +9762,7 @@ exit 1
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
+            use_mod_show_toolchains: true,
             exclude_external_targets: true,
             exclude_targets_query: None,
             no_bazelrc: false,
@@ -9806,6 +9815,7 @@ exit 1
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
+            use_mod_show_toolchains: true,
             exclude_external_targets: true,
             exclude_targets_query: None,
             no_bazelrc: false,
@@ -10830,10 +10840,27 @@ exit 1
         write_delimited(&dir.join("show-repo.pb"), &repos);
         assert_eq!(changed(&base, &hashes()), [CLIENT, DATA_CLIENT]);
 
+        // Opting out must skip the command even when Bazel supports it.
+        let discovery_calls = || {
+            fs::read_to_string(dir.join("calls.log"))
+                .unwrap()
+                .matches("mod show_toolchains")
+                .count()
+        };
+        let before = discovery_calls();
+        assert!(before > 0);
+        let mut disabled = options.clone();
+        disabled.bazel.use_mod_show_toolchains = false;
+        let opted_out = generate_hashes(&disabled).unwrap();
+        assert_eq!(discovery_calls(), before);
+        assert!(opted_out.hashes.contains_key(APP));
+
         // An unavailable command or a partial registration listing cannot
         // establish the suppliers. Both keep the owner's membership edges.
         fs::remove_file(dir.join("registered.pb")).unwrap();
         let legacy = hashes();
+        assert_eq!(opted_out.hashes, legacy.hashes);
+        assert_eq!(opted_out.dep_edges, legacy.dep_edges);
         fs::write(dir.join("partial-registrations"), "").unwrap();
         let partial = hashes();
         assert_eq!(partial.hashes, legacy.hashes);
@@ -10880,6 +10907,7 @@ exit 1
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
+            use_mod_show_toolchains: true,
             exclude_external_targets: true,
             exclude_targets_query: None,
             no_bazelrc: false,
@@ -11101,6 +11129,7 @@ exit 1
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
+            use_mod_show_toolchains: true,
             exclude_external_targets: true,
             exclude_targets_query: None,
             no_bazelrc: false,
@@ -11204,6 +11233,7 @@ exit 1
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
+            use_mod_show_toolchains: true,
             exclude_external_targets: false,
             exclude_targets_query: None,
             no_bazelrc: false,
@@ -11276,6 +11306,7 @@ exit 1
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
+            use_mod_show_toolchains: true,
             exclude_external_targets: true,
             exclude_targets_query: None,
             no_bazelrc: false,
@@ -11335,6 +11366,7 @@ exit 1
             label_only_module_extensions: BTreeSet::new(),
             isolated_dependency_root: None,
             follow_alias_inputs: true,
+            use_mod_show_toolchains: true,
             exclude_external_targets: true,
             exclude_targets_query: None,
             no_bazelrc: false,

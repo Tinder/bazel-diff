@@ -200,6 +200,10 @@ RUST_E2E_SUITES = [
                 "timeout": "moderate",
             },
             {
+                "name": "external::mod_show_toolchains_controls_registered_toolchain_edges",
+                "timeout": "moderate",
+            },
+            {
                 "name": "external::ordinary_alias_can_use_a_matcher_from_a_reached_external_package",
                 "timeout": "moderate",
             },

@@ -32,12 +32,20 @@ fn fine_grained_workspace_external_repo() {
     );
 }
 
+// These golden sets isolate the Maven lockfile change. Discovering all registered
+// toolchains also pulls in platform-specific dependencies on Bazel 9.4+.
+const BZLMOD_MAVEN_QUERY_ARGS: &[&str] = &[
+    "--fineGrainedHashExternalRepos",
+    "@bazel_diff_maven",
+    "--useModShowToolchains=false",
+];
+
 #[test]
 fn fine_grained_bzlmod_repo() {
     zipped_golden_case(
         "fine-grained-hash-bzlmod-test-1.zip",
         "fine-grained-hash-bzlmod-test-2.zip",
-        &["--fineGrainedHashExternalRepos", "@bazel_diff_maven"],
+        BZLMOD_MAVEN_QUERY_ARGS,
         "fine-grained-hash-bzlmod-test-impacted-targets.txt",
     );
 }
@@ -66,7 +74,7 @@ fn bzlmod_transitive_deps_query() {
     zipped_golden_case(
         "bzlmod-transitive-test-1.zip",
         "bzlmod-transitive-test-2.zip",
-        &["--fineGrainedHashExternalRepos", "@bazel_diff_maven"],
+        BZLMOD_MAVEN_QUERY_ARGS,
         "bzlmod-transitive-test-impacted-targets.txt",
     );
 }
@@ -2471,6 +2479,41 @@ genrule(name = "normal", srcs = ["@app//:lib"], outs = ["normal.txt"], cmd = "ca
     // The MODULE registrations identify each reader's candidates, but another
     // command-line registration can still use the shared extension.
     assert!(selected.contains("//:normal"), "{selected:?}");
+}
+
+#[test]
+fn mod_show_toolchains_controls_registered_toolchain_edges() {
+    if !supports_mod_show_repo() {
+        return;
+    }
+    let workspace = copy_workspace("extension_toolchain_through_owner");
+    let supported = has_module_registrations(workspace.path());
+    let output = tempfile::tempdir().unwrap();
+    for enabled in [true, false] {
+        let flag = format!("--useModShowToolchains={enabled}");
+        let edges = output.path().join(format!("edges-{enabled}.json"));
+        let hashes = output.path().join(format!("hashes-{enabled}.json"));
+        let args = [
+            "--fineGrainedHashExternalRepos=@app",
+            &flag,
+            "--depEdgesFile",
+            edges.to_str().unwrap(),
+        ];
+        assert!(
+            generate(workspace.path(), &hashes, &args).status.success(),
+            "{flag}"
+        );
+
+        let mut expected = BTreeSet::from(["//external:ext".to_owned()]);
+        if enabled && supported {
+            expected.extend([
+                "//external:ext++tools+tc".to_owned(),
+                "@@ext++tools+tc//:impl".to_owned(),
+                "@@ext++tools+tc//:tc".to_owned(),
+            ]);
+        }
+        assert_eq!(dep_edges(&edges)["@app//:lib"], expected, "{flag}");
+    }
 }
 
 // The generated @app resolves a toolchain also produced by its extension. An

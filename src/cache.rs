@@ -108,6 +108,9 @@ pub fn configuration_fingerprint(
         && options.bazel.isolated_dependency_root.is_none()
     {
         hasher.update(format!("fineAliasInputs={FINE_ALIAS_INPUTS_VERSION}\0").as_bytes());
+        if !options.bazel.use_mod_show_toolchains {
+            hasher.update(b"useModShowToolchains=false\0");
+        }
     }
     if let Some(root) = &options.bazel.isolated_dependency_root {
         hasher.update(b"isolatedDependencyRoot=");
@@ -158,6 +161,7 @@ mod tests {
                 label_only_module_extensions: BTreeSet::new(),
                 isolated_dependency_root: None,
                 follow_alias_inputs: true,
+                use_mod_show_toolchains: true,
                 exclude_external_targets: false,
                 exclude_targets_query: None,
                 no_bazelrc: false,
@@ -196,6 +200,12 @@ mod tests {
         ignored.ignored_attributes.insert("visibility".into());
         assert_ne!(configuration_fingerprint(&ignored, false, false), base);
         assert_ne!(configuration_fingerprint(&options(), true, false), base);
+
+        let mut fine = options();
+        fine.bazel.fine_grained_external_repos.insert("@sdk".into());
+        let default = configuration_fingerprint(&fine, false, false);
+        fine.bazel.use_mod_show_toolchains = false;
+        assert_ne!(configuration_fingerprint(&fine, false, false), default);
 
         // Partial-graph mode has its own key space; the default mode's keys stay put.
         let partial = configuration_fingerprint(&options(), false, true);

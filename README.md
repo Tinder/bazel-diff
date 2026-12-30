@@ -904,6 +904,8 @@ Options:
           Assert that consumers outside this root-isolated usage reach it through ordinary target inputs or BUILD loads. The named root import must cover every generated repository. Keep the whole usage on each such consumer
       --followAliasesOutOfFineGrainedRepos[=<FOLLOW_ALIASES_OUT_OF_FINE_GRAINED_REPOS>]
           Follow aliases in fine-grained repositories into repositories that are not fine-grained, loading the destinations and their dependencies so an edit there impacts the aliases' consumers. Set to false when the destinations are many large repositories whose definitions pin their content, such as the wheel repositories behind `rules_python` pip hubs: they are then hashed through their repository definitions and never fetched [default: true] [possible values: true, false]
+      --useModShowToolchains[=<USE_MOD_SHOW_TOOLCHAINS>]
+          Discover registered toolchains with `bazel mod show_toolchains` during fine-grained external hashing. Disabling this can miss changes to toolchain inputs or registration order [default: true] [possible values: true, false]
       --useCquery[=<USE_CQUERY>]
           [default: false] [possible values: true, false]
       --cqueryRootExpression <CQUERY_ROOT_EXPRESSION>
@@ -1076,6 +1078,8 @@ Options:
           Assert that consumers outside this root-isolated usage reach it through ordinary target inputs or BUILD loads. The named root import must cover every generated repository. Keep the whole usage on each such consumer
       --followAliasesOutOfFineGrainedRepos[=<FOLLOW_ALIASES_OUT_OF_FINE_GRAINED_REPOS>]
           Follow aliases in fine-grained repositories into repositories that are not fine-grained, loading the destinations and their dependencies so an edit there impacts the aliases' consumers. Set to false when the destinations are many large repositories whose definitions pin their content, such as the wheel repositories behind `rules_python` pip hubs: they are then hashed through their repository definitions and never fetched [default: true] [possible values: true, false]
+      --useModShowToolchains[=<USE_MOD_SHOW_TOOLCHAINS>]
+          Discover registered toolchains with `bazel mod show_toolchains` during fine-grained external hashing. Disabling this can miss changes to toolchain inputs or registration order [default: true] [possible values: true, false]
       --useCquery[=<USE_CQUERY>]
           [default: false] [possible values: true, false]
       --cqueryRootExpression <CQUERY_ROOT_EXPRESSION>
@@ -1196,6 +1200,8 @@ Options:
           Assert that consumers outside this root-isolated usage reach it through ordinary target inputs or BUILD loads. The named root import must cover every generated repository. Keep the whole usage on each such consumer
       --followAliasesOutOfFineGrainedRepos[=<FOLLOW_ALIASES_OUT_OF_FINE_GRAINED_REPOS>]
           Follow aliases in fine-grained repositories into repositories that are not fine-grained, loading the destinations and their dependencies so an edit there impacts the aliases' consumers. Set to false when the destinations are many large repositories whose definitions pin their content, such as the wheel repositories behind `rules_python` pip hubs: they are then hashed through their repository definitions and never fetched [default: true] [possible values: true, false]
+      --useModShowToolchains[=<USE_MOD_SHOW_TOOLCHAINS>]
+          Discover registered toolchains with `bazel mod show_toolchains` during fine-grained external hashing. Disabling this can miss changes to toolchain inputs or registration order [default: true] [possible values: true, false]
       --useCquery[=<USE_CQUERY>]
           [default: false] [possible values: true, false]
       --cqueryRootExpression <CQUERY_ROOT_EXPRESSION>
@@ -1297,6 +1303,13 @@ A few inputs are normalized or extended on the way in:
 
 * A source label that names a **directory** hashes the whole tree (entry names, kinds, file
   contents and executable bits, symlink targets), so an edit inside it impacts its consumers.
+* With fine-grained external hashing, ordinary queries can use `bazel mod show_toolchains`
+  (Bazel 9.4+) to discover registered toolchains. Loading their implementations can fetch
+  large repositories for platforms you never build for. Set `--useModShowToolchains=false`
+  (or `--no-useModShowToolchains`) at both revisions to keep fine-grained hashing and use
+  the same fallback as Bazel versions without this command. This can miss changes to
+  registration order or files used only by a registered toolchain, such as a workspace
+  script referenced by an external toolchain implementation.
 * Outside `--isolatedDependencyRoot`, ordinary query checks native aliases in repositories named
   by `--fineGrainedHashExternalRepos` or `--fineGrainedHashExternalReposFile` when returned inputs
   reach them. On Bazel 8 and later, a metadata query identifies missing `actual` targets and a
